@@ -1,0 +1,11 @@
+.Rhistory
+.DS_Store
+
+.ipynb_checkpoints
+
+venv/
+env/
+ENV/
+.venv/
+
+data/large/

@@ -1,0 +1,329 @@
+---
+title: "01_keywords"
+format: md
+editor: visual
+---
+
+## Keyword extraction
+
+```{r}
+library(tidyverse)
+library(tidytext)
+
+library(MetBrewer)
+theme_set(theme_minimal())
+```
+
+```{r}
+data <- read_csv("../data/stihiru.csv") %>% 
+  mutate(full_id = paste0(year, "_", month, "_", day, 
+                          "__", id))
+
+glimpse(data)
+```
+
+## preproc
+
+### missing data
+
+```{r}
+data %>% 
+  filter(is.na(text)) %>% 
+  count() %>% 
+  mutate(perc_missing = n / nrow(data) *100)
+```
+
+Missing data on the timeline
+
+```{r}
+data %>% 
+  mutate(status = ifelse(is.na(text), "NA", "Existing"),
+         full_month = paste0(year, "_", month),
+         full_month = as.Date(paste0(gsub("_", "-",
+                                          full_month), 
+                                     "-01"))) %>% 
+  group_by(full_month) %>% 
+  count(status) %>% 
+  mutate(total = sum(n), 
+         perc = n/total *100) %>% 
+  ungroup() %>% #head(50) %>% 
+  ggplot(aes(x = full_month, y = perc, fill = status)) + 
+  geom_col() +
+  scale_fill_manual(values = met.brewer("Derain")[3:4])
+```
+
+### non-poetry filter
+
+```{r}
+d_charlen <- data %>% 
+  rowwise() %>% 
+  # group by row, split lines and calculate number of char in lines
+  mutate(
+    line_lengths = list(nchar(unlist(str_split(text, "\n")))),
+    mean_line_length = mean(line_lengths, na.rm = TRUE)
+  ) %>% 
+  ungroup() %>% 
+  
+  # calculate total number of char in the entry
+  mutate(total_length = nchar(text)) %>% 
+  select(-line_lengths)
+  
+  # attach row numbers as id
+  #mutate(id = row_number()) 
+
+d_charlen %>% 
+  select(mean_line_length, total_length) %>% summary
+```
+
+```{r}
+data_cln <- data %>% 
+  filter(!is.na(text)) %>% 
+  left_join(d_charlen %>% select(full_id, 
+                                 mean_line_length, 
+                                 total_length), by = "full_id") %>% 
+  filter(mean_line_length < 100) %>% 
+  filter(total_length < 3000)
+```
+
+### lemmatisation
+
+```{r}
+glimpse(data_cln)
+
+unique_tokens <- data_cln %>% 
+  select(text) %>% 
+  unnest_tokens(input = text, output = word, token = "words") %>% 
+  distinct()
+
+write.csv(unique_tokens, file = "../data/lemmas.csv")
+```
+
+## keywords
+
+create lists of keywords
+
+```{r}
+keywords_baltic <- paste(
+  c(
+    "трибалти",
+    "прибалти",
+    "балти",
+    "шпрот"
+  ),
+  collapse = "|"
+)
+
+# Pejorative / propaganda expressions
+keywords_labels <- paste(
+  c(
+    "вымират",
+    #"тигр",
+    "плацдарм.*НАТО",
+    #"карлик",
+    "лимитроф",
+    "бронзов.*солдат"
+  ),
+  collapse = "|"
+)
+
+# Baltic states
+keywords_states <- paste(
+  c(
+    "латви",
+    "эстон",
+    "литв"
+  ),
+  collapse = "|"
+)
+
+```
+
+```{r}
+# Latvia: regions and major places
+keywords_latvia <- paste(
+  c(
+    "курзем",
+    "видзем",
+    "латгал",
+    "земгал",
+    "сели",
+    "риж",
+    "юрмал",
+    "даугавпилс",
+    "лиепа",
+    "вентспилс",
+    "елгав",
+    "резекн",
+    "цесис",
+    "кулдиг",
+    "лудз",
+    "саласпилс",
+    "колк",
+    "павилост",
+    "саулкраст",
+    "скулт",
+    "айнаж",
+    "роя",
+    "мерсраг",
+    "энгур"
+  ),
+  collapse = "|"
+)
+
+# Latvia: rivers, coast, resorts
+keywords_latvia_geo <- paste(
+  c(
+    "рижск.*залив",
+    "даугав",
+    "гауя",
+    "лиелуп",
+    "вента",
+    "булдур",
+    "дзинтар",
+    "майор",
+    "дубулт",
+    "пумпур",
+    "кемер",
+    "меллуж",
+    "асар",
+    "вайвар",
+    "слок",
+    "кудр"
+  ),
+  collapse = "|"
+)
+
+# Estonia: counties and cities
+keywords_estonia <- paste(
+  c(
+    "харьюма",
+    "ида-?вирума",
+    "ляэне-?вирума",
+    "ляэнема",
+    "пярнума",
+    "тартума",
+    "вильяндима",
+    "саарема",
+    "хийума",
+    "таллин",
+    "тарту",
+    "нарв",
+    "пярну",
+    "хаапсал",
+    "курессаар",
+    "раквер",
+    "кохтла-?ярве",
+    "нарва-?йыэсуу",
+    "муху",
+    "кихну",
+    "вормси",
+    "эмайыг",
+    "кейла",
+    "ягала"
+  ),
+  collapse = "|"
+)
+
+# adj forms
+keywords_adj <- paste(
+  c(
+    "рижск",
+    "латыш",
+    "таллинск",
+    "тартуск",
+    "нарвск",
+    "юрмальск",
+    "даугавпилсск",
+    "лиепайск",
+    "вентспилсск",
+    "елгавск",
+    "пярнуск",
+    "хаапсалуск",
+    "курессаарск"
+  ),
+  collapse = "|"
+)
+```
+
+```{r}
+keywords_gulfs <- paste(
+  c(
+    "финск.*залив",
+    "нарвск.*залив",
+    "таллинск.*залив",
+    "рижск.*залив"
+  ),
+  collapse = "|"
+)
+
+# historical names
+keywords_historical <- paste(
+  c(
+    "курлянди",
+    "лифлянди",
+    "балти",
+    "двинск",
+    "либав",
+    "митав",
+    "венден",
+    "эстлянди",
+    "ревел",
+    "юрьев",
+    "пернов",
+    "чухон"
+  ),
+  collapse = "|"
+)
+
+# WWII / historical sites and terms
+keywords_history <- paste(
+  c(
+    "румбул",
+    "бикирниек",
+    "кайзервальд",
+    "шкед",
+    "курляндск.*кот",
+    "ирб",
+    "клоог",
+    "тынисмяг",
+    "танненбергск.*лини"
+  ),
+  collapse = "|"
+)
+```
+
+```{r}
+keywords_all <- paste(
+  c(
+    keywords_baltic,
+    keywords_labels,
+    keywords_states,
+    keywords_latvia,
+    keywords_latvia_geo,
+    keywords_estonia,
+    keywords_gulfs,
+    keywords_adj,
+    keywords_historical,
+    keywords_history
+  ),
+  collapse = "|"
+)
+
+keywords_all
+```
+
+```{r}
+unique_tokens %>% 
+  filter(str_detect(word, regex(keywords, ignore_case = TRUE)))
+```
+
+```{r}
+data_cln %>% 
+  unnest_tokens(input = text, output = word, token = "words") %>% 
+  filter(str_detect(word, "латвийский")) %>% 
+  pull(full_id)
+
+data_cln %>% 
+  filter(full_id == "2021_5_20__2020") %>% 
+  pull(text) %>% cat
+```
