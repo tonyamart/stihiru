@@ -15,7 +15,7 @@ theme_set(theme_minimal())
 ```
 
 ```{r}
-data <- read_csv("../data/stihiru.csv") %>% 
+data <- read_csv("../data/large/stihiru.csv") %>% 
   mutate(full_id = paste0(year, "_", month, "_", day, 
                           "__", id))
 
@@ -75,17 +75,21 @@ d_charlen %>%
   select(mean_line_length, total_length) %>% summary
 ```
 
+Clean dataset: remove NAs and prose
+
 ```{r}
 data_cln <- data %>% 
   filter(!is.na(text)) %>% 
   left_join(d_charlen %>% select(full_id, 
                                  mean_line_length, 
                                  total_length), by = "full_id") %>% 
-  filter(mean_line_length < 100) %>% 
-  filter(total_length < 3000)
+  filter(mean_line_length < 50) %>% 
+  filter(total_length < 2000)
 ```
 
 ### lemmatisation
+
+write unique words for lemmatisation
 
 ```{r}
 glimpse(data_cln)
@@ -95,59 +99,97 @@ unique_tokens <- data_cln %>%
   unnest_tokens(input = text, output = word, token = "words") %>% 
   distinct()
 
-write.csv(unique_tokens, file = "../data/lemmas.csv")
+write.csv(unique_tokens, file = "../data/to_lemmas.csv")
+```
+
+read lemmas & attach back
+
+```{r}
+lemmata <- read_csv("../data/lemmas.csv") %>% select(-`...1`)
+
+glimpse(lemmata)
+```
+
+tokenize texts & attach lemmas
+
+```{r}
+l <- data_cln %>% 
+  # head() %>% 
+  select(full_id, text) %>% 
+  unnest_tokens(input = text, output = word, token = "words") %>% 
+  left_join(lemmata, by = "word") %>% 
+  # remove all non-cyrillic non-words
+  filter(str_detect(word, "^\\p{Cyrillic}+$")) %>% 
+  group_by(full_id) %>% 
+  mutate(text_lemm = paste(lemma, collapse = " ")) %>% 
+  ungroup() %>% 
+  select(-word, -lemma) %>% 
+  distinct()
+
+l %>% sample_n(5)
+```
+
+Attach lemma strings to the main dataset
+
+```{r}
+stihi <- data_cln %>% 
+  left_join(l, by = "full_id")
+
+glimpse(stihi)
+```
+
+```{r}
+write_rds(stihi, file = "../data/large/stihiru_lem.rds")
 ```
 
 ## keywords
 
+load data
+
+```{r}
+stihi <- read_rds("../data/large/stihiru_lem.rds")
+glimpse(stihi)
+```
+
 create lists of keywords
 
 ```{r}
-keywords_baltic <- paste(
-  c(
+keywords_baltic <- c(
     "трибалти",
     "прибалти",
     "балти",
     "шпрот"
-  ),
-  collapse = "|"
-)
+  )
 
 # Pejorative / propaganda expressions
-keywords_labels <- paste(
-  c(
+keywords_labels <- c(
     "вымират",
     #"тигр",
     "плацдарм.*НАТО",
     #"карлик",
     "лимитроф",
     "бронзов.*солдат"
-  ),
-  collapse = "|"
-)
+  )
 
 # Baltic states
-keywords_states <- paste(
-  c(
+keywords_states <- c(
     "латви",
     "эстон",
     "литв"
-  ),
-  collapse = "|"
-)
-
+  )
 ```
 
 ```{r}
 # Latvia: regions and major places
-keywords_latvia <- paste(
-  c(
+keywords_latvia <- c(
+    "рижск",
+    "риг",
+    
     "курзем",
     "видзем",
     "латгал",
     "земгал",
     "сели",
-    "риж",
     "юрмал",
     "даугавпилс",
     "лиепа",
@@ -166,14 +208,11 @@ keywords_latvia <- paste(
     "роя",
     "мерсраг",
     "энгур"
-  ),
-  collapse = "|"
-)
+  )
 
 # Latvia: rivers, coast, resorts
-keywords_latvia_geo <- paste(
-  c(
-    "рижск.*залив",
+keywords_latvia_2 <- c(
+    #"рижск.*залив",
     "даугав",
     "гауя",
     "лиелуп",
@@ -189,19 +228,16 @@ keywords_latvia_geo <- paste(
     "вайвар",
     "слок",
     "кудр"
-  ),
-  collapse = "|"
-)
+  )
 
 # Estonia: counties and cities
-keywords_estonia <- paste(
-  c(
+keywords_estonia <- c(
     "харьюма",
-    "ида-?вирума",
-    "ляэне-?вирума",
+    "вирума",
+    #"ляэне-?вирума",
     "ляэнема",
-    "пярнума",
-    "тартума",
+    #"пярнума",
+    #"тартума",
     "вильяндима",
     "саарема",
     "хийума",
@@ -212,23 +248,22 @@ keywords_estonia <- paste(
     "хаапсал",
     "курессаар",
     "раквер",
-    "кохтла-?ярве",
-    "нарва-?йыэсуу",
+    "кохтла", 
+    "ярве",
+    #"нарва-?йыэсуу",
     "муху",
     "кихну",
     "вормси",
     "эмайыг",
     "кейла",
     "ягала"
-  ),
-  collapse = "|"
-)
+  )
 
 # adj forms
-keywords_adj <- paste(
-  c(
+keywords_adj <- c(
     "рижск",
     "латыш",
+    "литовс",
     "таллинск",
     "тартуск",
     "нарвск",
@@ -240,44 +275,38 @@ keywords_adj <- paste(
     "пярнуск",
     "хаапсалуск",
     "курессаарск"
-  ),
-  collapse = "|"
-)
+  )
 ```
 
 ```{r}
-keywords_gulfs <- paste(
-  c(
-    "финск.*залив",
-    "нарвск.*залив",
-    "таллинск.*залив",
-    "рижск.*залив"
-  ),
-  collapse = "|"
-)
+# keywords_gulfs <- paste(
+#   c(
+#     "финск.*залив",
+#     "нарвск.*залив",
+#     "таллинск.*залив",
+#     "рижск.*залив"
+#   ),
+#   collapse = "|"
+# )
 
 # historical names
-keywords_historical <- paste(
-  c(
-    "курлянди",
-    "лифлянди",
+keywords_geo_historical <- c(
+    "курлянд",
+    "лифлянд",
     "балти",
     "двинск",
     "либав",
     "митав",
     "венден",
-    "эстлянди",
+    "эстлянд",
     "ревел",
     "юрьев",
     "пернов",
     "чухон"
-  ),
-  collapse = "|"
-)
+  )
 
-# WWII / historical sites and terms
-keywords_history <- paste(
-  c(
+# evens / places
+keywords_history <- c(
     "румбул",
     "бикирниек",
     "кайзервальд",
@@ -287,43 +316,115 @@ keywords_history <- paste(
     "клоог",
     "тынисмяг",
     "танненбергск.*лини"
-  ),
-  collapse = "|"
-)
+  )
 ```
 
 ```{r}
-keywords_all <- paste(
-  c(
+
+keywords_all <- c(
     keywords_baltic,
     keywords_labels,
     keywords_states,
     keywords_latvia,
-    keywords_latvia_geo,
+    keywords_latvia_2,
     keywords_estonia,
-    keywords_gulfs,
+    # keywords_gulfs,
     keywords_adj,
-    keywords_historical,
+    keywords_geo_historical,
     keywords_history
-  ),
-  collapse = "|"
-)
+  )
+
+# if needed as a single pattern:
+# keywords_all <- paste(
+#   c(
+#     keywords_baltic,
+#     keywords_labels,
+#     keywords_states,
+#     keywords_latvia,
+#     keywords_latvia_geo,
+#     keywords_estonia,
+#     # keywords_gulfs,
+#     keywords_adj,
+#     keywords_historical,
+#     keywords_history
+#   ),
+#   collapse = "|"
+# )
 
 keywords_all
 ```
 
+a tibble to orientate over groups of kw
+
 ```{r}
-unique_tokens %>% 
-  filter(str_detect(word, regex(keywords, ignore_case = TRUE)))
+keywords_df <- tibble(
+  keyword = c(
+    keywords_baltic,
+    keywords_labels,
+    keywords_states,
+    keywords_latvia,
+    keywords_latvia_2,
+    keywords_estonia,
+    # keywords_gulfs,
+    keywords_adj,
+    keywords_geo_historical,
+    keywords_history
+  ),
+  group = c(
+    rep("baltic", length(keywords_baltic)),
+    rep("pejor_labels", length(keywords_labels)),
+    rep("states", length(keywords_states)),
+    rep("latvia", length(keywords_latvia)),
+    rep("latvia_2", length(keywords_latvia_2)),
+    rep("estonia", length(keywords_estonia)),
+    rep("adj", length(keywords_adj)),
+    rep("geo_historical", length(keywords_geo_historical)),
+    rep("history_evens", length(keywords_history))
+  )
+)
+
+sample_n(keywords_df, 10)
 ```
 
 ```{r}
-data_cln %>% 
-  unnest_tokens(input = text, output = word, token = "words") %>% 
-  filter(str_detect(word, "латвийский")) %>% 
-  pull(full_id)
+matches <- data.frame()
 
-data_cln %>% 
-  filter(full_id == "2021_5_20__2020") %>% 
-  pull(text) %>% cat
+for (i in 1:nrow(keywords_df)) {
+  
+  kw <- keywords_df$keyword[i]
+  group <- keywords_df$group[i]
+  
+  
+  tmp <- stihi %>% 
+    mutate(
+      # extract from lemmatized texts
+      matched_word = str_extract(
+        text_lemm,
+        regex(paste0("\\S*", kw, "\\S*"), ignore_case = TRUE)
+          ),
+      ) %>% 
+    filter(!is.na(matched_word)) %>% 
+    
+    # get context
+    mutate( # try to get context from raw text
+      context = str_extract(
+        text,
+        regex(paste0("[\\s\\S]{0,140}\\S*", kw, "\\S*.[\\s\\S]{0,140}"),
+              ignore_case = TRUE)
+          )) %>% 
+    
+    # mutate + select + rename
+    transmute(
+      full_id,
+      kw_group = group,
+      keyword = kw,
+      matched_word = matched_word,
+      context = context
+    )
+  
+  matches <- bind_rows(matches, tmp)
+}
+
+matches
+
 ```
