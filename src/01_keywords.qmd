@@ -189,7 +189,7 @@ keywords_latvia <- c(
     "видзем",
     "латгал",
     "земгал",
-    "сели",
+    "селия",
     "юрмал",
     "даугавпилс",
     "лиепа",
@@ -219,7 +219,7 @@ keywords_latvia_2 <- c(
     "вента",
     "булдур",
     "дзинтар",
-    "майор",
+    "майори",
     "дубулт",
     "пумпур",
     "кемер",
@@ -227,7 +227,7 @@ keywords_latvia_2 <- c(
     "асар",
     "вайвар",
     "слок",
-    "кудр"
+    "кудра"
   )
 
 # Estonia: counties and cities
@@ -293,7 +293,6 @@ keywords_adj <- c(
 keywords_geo_historical <- c(
     "курлянд",
     "лифлянд",
-    "балти",
     "двинск",
     "либав",
     "митав",
@@ -312,7 +311,7 @@ keywords_history <- c(
     "кайзервальд",
     "шкед",
     "курляндск.*кот",
-    "ирб",
+    "ирбе",
     "клоог",
     "тынисмяг",
     "танненбергск.*лини"
@@ -387,6 +386,25 @@ sample_n(keywords_df, 10)
 ```
 
 ```{r}
+blacklist <- c("майор",
+               "майорский",
+               "майорка",
+               "кемерово",
+               "юрьевна",
+               "юрьевич",
+               "колкий",
+               "колкость",
+               "рояль",
+               "нарвал")
+
+blackstring <- paste(c("сели\\w{3,}",
+                       "колк\\w{3,}",
+                       "роя\\w+",
+                       "кудра\\w+"),
+                     collapse = "|")
+```
+
+```{r}
 matches <- data.frame()
 
 for (i in 1:nrow(keywords_df)) {
@@ -400,10 +418,14 @@ for (i in 1:nrow(keywords_df)) {
       # extract from lemmatized texts
       matched_word = str_extract(
         text_lemm,
-        regex(paste0("\\S*", kw, "\\S*"), ignore_case = TRUE)
+        # \\b -- beginning of the word, word boundary
+        regex(paste0("\\b", kw, "\\S*"), ignore_case = TRUE)
           ),
       ) %>% 
     filter(!is.na(matched_word)) %>% 
+    filter(!matched_word %in% blacklist) %>% 
+    filter(!str_detect(matched_word,
+                       regex(blackstring, ignore_case = TRUE))) %>% 
     
     # get context
     mutate( # try to get context from raw text
@@ -427,4 +449,36 @@ for (i in 1:nrow(keywords_df)) {
 
 matches
 
+```
+
+```{r}
+glimpse(matches)
+
+glimpse(stihi)
+
+# create url string from ids
+urls <- stihi %>% 
+  mutate(url = paste0("https://stihi.ru/", year, "/",
+                      ifelse(str_detect(
+                        as.character(month), "^\\d$"),
+                             paste0("0", month),
+                             month),
+                      "/",
+                      ifelse(str_detect(
+                        as.character(day), "^\\d$"),
+                             paste0("0", day),
+                             day),
+                      "/",
+                      id)) %>% 
+  select(full_id, url)
+
+# attach urls to matches
+
+matches <- matches %>% 
+  left_join(urls, by = "full_id") %>% 
+  select(url, everything())
+```
+
+```{r}
+write_csv(matches, file = "../data/matches.csv")
 ```
