@@ -1,5 +1,5 @@
 library(tidyverse)
-library(dplyr)
+# library(dplyr)
 library(rvest)
 library(polite)
 library(lubridate)
@@ -272,7 +272,7 @@ scrape_sample_vectorized <- function(totals, poems_per_day = 5,
 full_scrape <- scrape_sample_vectorized(
   totals = totals,
   poems_per_day = 10,
-  output_file = "data/stihiru.csv",
+  output_file = "data/large/stihiru_2.csv",
   checkpoint_days = 100
 )  
 

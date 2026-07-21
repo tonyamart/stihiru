@@ -9,17 +9,34 @@ editor: visual
 ```{r}
 library(tidyverse)
 library(tidytext)
+library(vroom)
 
 library(MetBrewer)
 theme_set(theme_minimal())
 ```
 
 ```{r}
-data <- read_csv("../data/large/stihiru.csv") %>% 
+fl <- list.files("../data/large/raw/",
+                 pattern = ".csv$",
+                 full.names = T)
+
+data <- vroom(fl)
+
+data <- data %>% 
+  # add id column
   mutate(full_id = paste0(year, "_", month, "_", day, 
-                          "__", id))
+                           "__", id)) %>% 
+  # remove duplicates
+  distinct()
+  
 
 glimpse(data)
+
+# single file
+# data <- read_csv("../data/large/stihiru_2.csv") %>% 
+#   mutate(full_id = paste0(year, "_", month, "_", day, 
+#                           "__", id))
+
 ```
 
 ## preproc
@@ -83,8 +100,9 @@ data_cln <- data %>%
   left_join(d_charlen %>% select(full_id, 
                                  mean_line_length, 
                                  total_length), by = "full_id") %>% 
-  filter(mean_line_length < 50) %>% 
-  filter(total_length < 2000)
+  filter(mean_line_length < 40) %>% 
+  filter(total_length < 1500)
+
 ```
 
 ### lemmatisation
@@ -100,6 +118,9 @@ unique_tokens <- data_cln %>%
   distinct()
 
 write.csv(unique_tokens, file = "../data/to_lemmas.csv")
+
+# some cleaning in the env:
+rm(d_charlen, data, unique_tokens)
 ```
 
 read lemmas & attach back
@@ -140,6 +161,8 @@ glimpse(stihi)
 
 ```{r}
 write_rds(stihi, file = "../data/large/stihiru_lem.rds")
+
+rm(data_cln, l, lemmata)
 ```
 
 ## keywords
