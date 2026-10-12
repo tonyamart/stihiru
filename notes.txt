@@ -1,0 +1,6 @@
+corpus size after 3 samples: 142,276 poems
+
+after cleaning etc: 95,405, 
+6-7k per year with more poems for more recent years
+(can sample 6k after retrieving results we needed)
+

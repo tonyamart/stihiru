@@ -39,6 +39,28 @@ glimpse(data)
 
 ```
 
+```{r}
+data %>% 
+  mutate(ym = paste0(year, "_", month)) %>% 
+  count(ym)
+
+data %>% 
+  mutate(ym = paste0(year, "_", month)) %>% 
+  count(ym) %>% 
+  ggplot(aes(x = ym, y = n)) + geom_point() + geom_line()
+
+data %>% 
+  mutate(ym = paste0(year, "_", month)) %>% 
+  count(ym) %>% 
+  filter(n < 875 & n > 850) # feb 2016, 2020, 2024
+
+
+data %>% 
+  mutate(ym = paste0(year, "_", month)) %>% 
+  count(ym) %>% 
+  filter(n < 850) # other feb
+```
+
 ## preproc
 
 ### missing data
@@ -90,6 +112,36 @@ d_charlen <- data %>%
 
 d_charlen %>% 
   select(mean_line_length, total_length) %>% summary
+# mean line length: ~31 char, 3Q 28, max 10k
+# total len: mean 855, 3Q 740, max 891k
+```
+
+Check duplicates
+
+```{r}
+length(unique(d_charlen$full_id)) 
+
+length(unique(data$full_id))
+
+# extract full ids found twice or more
+non_unique_id <- data %>% 
+  select(full_id) %>% 
+  count(full_id, sort = T) %>% 
+  filter(n > 1) %>% 
+  pull(full_id)
+
+# check
+data %>% 
+  filter(full_id %in% non_unique_id) %>% 
+  arrange(full_id)
+
+# check if filter only available texts
+data %>% 
+  filter(full_id %in% non_unique_id) %>% 
+  filter(!is.na(text)) %>% 
+  arrange(full_id)
+
+# one problematic id atm: 2017_2_4__8983
 ```
 
 Clean dataset: remove NAs and prose
@@ -97,6 +149,8 @@ Clean dataset: remove NAs and prose
 ```{r}
 data_cln <- data %>% 
   filter(!is.na(text)) %>% 
+  # just remove one duplicated id
+  filter(full_id != "2017_2_4__8983") %>% 
   left_join(d_charlen %>% select(full_id, 
                                  mean_line_length, 
                                  total_length), by = "full_id") %>% 
@@ -117,16 +171,32 @@ unique_tokens <- data_cln %>%
   unnest_tokens(input = text, output = word, token = "words") %>% 
   distinct()
 
-write.csv(unique_tokens, file = "../data/to_lemmas.csv")
+write.csv(unique_tokens, file = "../data/large/to_lemmas.csv")
 
 # some cleaning in the env:
-rm(d_charlen, data, unique_tokens)
+rm(d_charlen, data, unique_tokens, fl, non_unique_id)
+```
+
+### n of poems after cleaning
+
+```{r}
+data_cln %>% 
+  mutate(ym = paste0(year, "_", month)) %>% 
+  count(ym) %>% 
+  ggplot(aes(x = ym, y = n)) + geom_point()
+```
+
+```{r}
+data_cln %>% 
+  count(year)
+
+nrow(data_cln)
 ```
 
 read lemmas & attach back
 
 ```{r}
-lemmata <- read_csv("../data/lemmas.csv") %>% select(-`...1`)
+lemmata <- read_csv("../data/large/lemmas.csv") %>% select(-`...1`)
 
 glimpse(lemmata)
 ```
@@ -503,5 +573,5 @@ matches <- matches %>%
 ```
 
 ```{r}
-write_csv(matches, file = "../data/matches.csv")
+#write_csv(matches, file = "../data/matches_210726.csv")
 ```

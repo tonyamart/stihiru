@@ -269,10 +269,12 @@ scrape_sample_vectorized <- function(totals, poems_per_day = 5,
     
 }
 
+# NB UPD FILENAME!
+
 full_scrape <- scrape_sample_vectorized(
   totals = totals,
   poems_per_day = 10,
-  output_file = "data/large/stihiru_2.csv",
+  ################## output_file = "data/large/raw/stihiru_3.csv",
   checkpoint_days = 100
 )  
 
