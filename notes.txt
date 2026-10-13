@@ -1,6 +1,9 @@
 corpus size after 3 samples: 142,276 poems
+30 poems per day (not everywhere, internal errors)
 
 after cleaning etc: 95,405, 
 6-7k per year with more poems for more recent years
 (can sample 6k after retrieving results we needed)
 
+
+NB! we should look into poem titles too?

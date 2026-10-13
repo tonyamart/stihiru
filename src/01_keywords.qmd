@@ -4,7 +4,9 @@ format: md
 editor: visual
 ---
 
-## Keyword extraction
+## Corpus creation & keyword extraction
+
+This notebook overview the scraped data & store a cleaner corpus in `../data/large/stihiru_lem.rds`. Then it looks for keywords in texts and output results in `../data/mathes` folder.
 
 ```{r}
 library(tidyverse)
@@ -59,6 +61,11 @@ data %>%
   mutate(ym = paste0(year, "_", month)) %>% 
   count(ym) %>% 
   filter(n < 850) # other feb
+
+data %>% 
+  mutate(ymd = paste0(year, "_", month, "_", day)) %>% 
+  count(ymd) %>% 
+  filter(n != 30) # 30 texts per day mostly, but sometimes 28-29
 ```
 
 ## preproc
@@ -578,4 +585,21 @@ write_csv(matches, file = "../data/matches_13102026.csv")
 
 ```{r}
 glimpse(matches)
+```
+
+new poems from the 3rd sample
+
+```{r}
+matches12 <- read_csv("~/Downloads/matches_210726.csv")
+matches3 <- read_csv("../data/matches_13102026.csv")
+
+glimpse(matches12)
+glimpse(matches3)
+
+new <- matches3 %>% 
+  anti_join(matches12, by = c("full_id", "matched_word"))
+
+glimpse(new)
+
+write_csv(new, file = "../data/new_matches_sample3.csv")
 ```
