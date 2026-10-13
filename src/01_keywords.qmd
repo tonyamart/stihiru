@@ -573,5 +573,9 @@ matches <- matches %>%
 ```
 
 ```{r}
-#write_csv(matches, file = "../data/matches_210726.csv")
+write_csv(matches, file = "../data/matches_13102026.csv")
+```
+
+```{r}
+glimpse(matches)
 ```
