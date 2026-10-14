@@ -28,9 +28,9 @@ glimpse(stihi)
 Sample 1000 per year and add poems found by keywords
 
 ```{r}
-matches <- read_csv("../data/matches/matches_13102026.csv")
+matches <- read_csv("../data/matches/matches_13102026.csv") 
 
-glimpse(kw_ids)
+glimpse(matches)
 
 # filter only poems i set as main_sample
 kw_ids <- matches %>% 
@@ -44,11 +44,15 @@ kw_ids <- matches %>%
 Sample 1000 poems + keyword poems; add column keyword(1,0)
 
 ```{r}
+summary(stihi$total_length)
+
+
 smpl_ids <- stihi %>% 
-  select(full_id, year) %>% 
+  select(full_id, year, total_length) %>% 
   filter(!full_id %in% kw_ids) %>% 
-  group_by(year) %>% 
-  sample_n(1000) %>% 
+  filter(total_length < 500) %>% # less than 500 char
+  group_by(year) %>% #count(year)
+  sample_n(3000) %>% 
   pull(full_id)
 
 stihi_smpl <- stihi %>% 
@@ -68,7 +72,8 @@ stihi_smpl %>%
   count(year) %>% 
   ggplot(aes(year, n)) + geom_point() + geom_line() + 
   scale_x_continuous(breaks = seq(2012, 2025, 1)) + ylim(0, 20) + 
-  labs(title = "Abs number of poems with keywords")
+  labs(title = "Number of poems about Baltics",
+       subtitle = "(keyword search, total=139)")
 ```
 
 ```{r}
@@ -104,8 +109,8 @@ stihi %>%
   filter(keyword == 1) %>% 
   ggplot(aes(x = year, y = n)) + geom_point() + geom_line() + 
   scale_x_continuous(breaks = seq(2012, 2025, 1)) + ylim(0, 110) + 
-  labs(title = "Abs freq of Ukraine-related poems from all poems",
-       subtitle = "(simple search by 'украин' stem)")
+  labs(title = "Number of Ukraine-related poems from all poems",
+       subtitle = "(simple search by 'украин' stem, total=585)")
 ```
 
 ```{r}
@@ -146,26 +151,32 @@ stihi_smpl %>%
        subtitle = "(simple search by 'украин' stem)")
 ```
 
+```{r}
+glimpse(stihi_smpl)
+```
+
 ## dtm
 
 ```{r}
-stoplist <- c("и","в","во","не","что","он","на","я","с","со","как","а","то","все","она","так","его","но","ты","к","у","же","вы","за","бы","по","ее","мне","было","вот","от","меня","о","из","ему","теперь","даже","ну","ли","если","или","ни","быть","был","него","до","вас","нибудь","вам","сказал","себя","ей","может","они","есть","ней","для","мы","тебя","их","чем","была","сам","чтоб","без","будто","чего","себе","под","будет","ж","кто","этот","того","потому","этого","какой","ним","этом","мой","тем","чтобы","нее","были","куда","зачем","всех","можно","при","об","хоть","над","больше","тот","через","эти","нас","про","всего","них","какая","много","разве","сказала","три","эту","моя","свою","этой","перед","лучше","чуть","том","такой","им","более","всю","между","твой","весь")
+stoplist <- c("и","в","во","не","что","он","на","я","с","со","как","а","то","все","она","так","его","но","ты","к","у","же","вы","за","бы","по","ее","мне","было","вот","от","меня","о","из","ему","теперь","даже","ну","ли","если","или","ни","быть","был","него","до","вас","нибудь","вам","сказал","себя","ей","может","они","есть","ней","для","мы","тебя","их","чем","была","сам","чтоб","без","будто","чего","себе","под","будет","ж","кто","этот","того","потому","этого","какой","ним","этом","мой","тем","чтобы","нее","были","куда","зачем","всех","можно","при","об","хоть","над","больше","тот","через","эти","нас","про","всего","них","какая","много","разве","сказала","три","эту","моя","свою","этой","перед","лучше","чуть","том","такой","им","более","всю","между","твой","весь", "да", "это", "свой", "нет")
 
 ```
 
 ```{r}
 ranks <- stihi_smpl %>% 
+  filter(keyword == 0) %>%  
   unnest_tokens(input = text_lemm, output = word, token = "words") %>% 
   count(word, sort = T) %>% 
   filter(!word %in% stoplist) %>% 
   head(5000)
 
-head(ranks)
+head(ranks, 15)
 tail(ranks)
 ```
 
 ```{r}
 dtm <- stihi_smpl %>% 
+  filter(keyword == 0) %>% 
   unnest_tokens(input = text_lemm, output = word, token = "words") %>% 
   filter(word %in% ranks$word) %>% 
   count(full_id, word) %>% 
@@ -173,10 +184,129 @@ dtm <- stihi_smpl %>%
 ```
 
 ```{r}
-mod_20 <- LDA(dtm, k = 20, method = "Gibbs",
-              control = list(alpha = 0.5, delta = 0.1,
-                             iter = 1000, seed = 75, thin = 1))
+# Copy the DTM so the original remains unchanged
+dtm_int <- dtm
 
-beta20 <- tidy(mod_20, matrix = "beta")
-gamma20 <- tidy(mod_20, matrix = "gamma")
+# Check whether all counts are whole numbers
+all(dtm_int$v == round(dtm_int$v))
+
+# Convert the stored counts to integer
+dtm_int$v <- as.integer(dtm_int$v)
+
+# Verify
+typeof(dtm_int$v)
+
+
+
+mod_test <- LDA(
+  dtm_int,
+  k = 100,
+  method = "Gibbs",
+  control = list(
+    alpha = 0.5,
+    delta = 0.1,
+    iter = 100,
+    seed = 75,
+    thin = 1
+  )
+)
+```
+
+```{r}
+
+start <- Sys.time()
+print(start)
+
+mod_100 <- LDA(dtm, k = 100, method = "Gibbs",
+              control = list(alpha = 0.5, delta = 0.1,
+                             iter = 1000, seed = 75))
+
+beta100 <- tidy(mod_100, matrix = "beta")
+gamma100 <- tidy(mod_100, matrix = "gamma")
+
+save(beta100, gamma100, file = "../data/large/tm_100.rda")
+```
+
+```{r}
+print(Sys.time())
+```
+
+```{r}
+# Check the DTM dimensions
+dim(dtm)
+
+# Check the DTM class and sparse representation
+class(dtm)
+str(dtm, max.level = 1)
+
+# Estimate the object's size
+format(object.size(dtm), units = "GB")
+
+# Count nonzero document-word entries
+slam::nnzero(dtm)
+
+# Check current R memory usage
+gc()
+
+# Check R's vector memory limit (if supported)
+mem.maxVSize()
+```
+
+```{r}
+# Total word occurrences in the corpus
+sum(dtm$v)
+
+# Distribution of document lengths, measured in word occurrences
+doc_lengths <- slam::row_sums(dtm)
+
+summary(doc_lengths)
+
+# Longest document
+max(doc_lengths)
+
+
+R.version.string
+packageVersion("topicmodels")
+packageVersion("tm")
+packageVersion("slam")
+
+
+
+
+# Test the same Gibbs sampler on 2,000 documents
+set.seed(75)
+
+test_dtm <- dtm[1:2000, ]
+
+test_mod <- LDA(
+  test_dtm,
+  k = 100,
+  method = "Gibbs",
+  control = list(
+    alpha = 0.5,
+    delta = 0.1,
+    iter = 100,
+    seed = 75,
+    thin = 1
+  )
+)
+```
+
+```{r}
+glimpse(beta20)
+
+beta20 %>% 
+  group_by(topic) %>% 
+  top_n(20, beta) %>% 
+  ungroup() %>% 
+  arrange(topic, desc(beta)) %>% 
+  ggplot(aes(reorder_within(term, beta, topic), beta, fill = factor(topic))) + 
+  geom_col(show.legend = F) + 
+  facet_wrap(~topic, scales = "free") + 
+  coord_flip() + 
+  theme_minimal(base_size = 14) + 
+  scale_x_reordered()
+
+ggsave("../plots/tm20_beta.png", plot = last_plot(), 
+       bg = "white", width = 15, height = 12)
 ```
