@@ -184,36 +184,6 @@ dtm <- stihi_smpl %>%
 ```
 
 ```{r}
-# Copy the DTM so the original remains unchanged
-dtm_int <- dtm
-
-# Check whether all counts are whole numbers
-all(dtm_int$v == round(dtm_int$v))
-
-# Convert the stored counts to integer
-dtm_int$v <- as.integer(dtm_int$v)
-
-# Verify
-typeof(dtm_int$v)
-
-
-
-mod_test <- LDA(
-  dtm_int,
-  k = 100,
-  method = "Gibbs",
-  control = list(
-    alpha = 0.5,
-    delta = 0.1,
-    iter = 100,
-    seed = 75,
-    thin = 1
-  )
-)
-```
-
-```{r}
-
 start <- Sys.time()
 print(start)
 
@@ -227,86 +197,33 @@ gamma100 <- tidy(mod_100, matrix = "gamma")
 save(beta100, gamma100, file = "../data/large/tm_100.rda")
 ```
 
+## lda model
+
 ```{r}
-print(Sys.time())
+load("../data/large/tm_100.rda")
 ```
 
 ```{r}
-# Check the DTM dimensions
-dim(dtm)
+glimpse(beta100)
 
-# Check the DTM class and sparse representation
-class(dtm)
-str(dtm, max.level = 1)
-
-# Estimate the object's size
-format(object.size(dtm), units = "GB")
-
-# Count nonzero document-word entries
-slam::nnzero(dtm)
-
-# Check current R memory usage
-gc()
-
-# Check R's vector memory limit (if supported)
-mem.maxVSize()
-```
-
-```{r}
-# Total word occurrences in the corpus
-sum(dtm$v)
-
-# Distribution of document lengths, measured in word occurrences
-doc_lengths <- slam::row_sums(dtm)
-
-summary(doc_lengths)
-
-# Longest document
-max(doc_lengths)
-
-
-R.version.string
-packageVersion("topicmodels")
-packageVersion("tm")
-packageVersion("slam")
-
-
-
-
-# Test the same Gibbs sampler on 2,000 documents
-set.seed(75)
-
-test_dtm <- dtm[1:2000, ]
-
-test_mod <- LDA(
-  test_dtm,
-  k = 100,
-  method = "Gibbs",
-  control = list(
-    alpha = 0.5,
-    delta = 0.1,
-    iter = 100,
-    seed = 75,
-    thin = 1
-  )
-)
-```
-
-```{r}
-glimpse(beta20)
-
-beta20 %>% 
+beta100 %>% 
   group_by(topic) %>% 
-  top_n(20, beta) %>% 
+  top_n(10, beta) %>% 
   ungroup() %>% 
   arrange(topic, desc(beta)) %>% 
   ggplot(aes(reorder_within(term, beta, topic), beta, fill = factor(topic))) + 
   geom_col(show.legend = F) + 
   facet_wrap(~topic, scales = "free") + 
   coord_flip() + 
-  theme_minimal(base_size = 14) + 
+  #theme_minimal(base_size = 14) + 
   scale_x_reordered()
 
-ggsave("../plots/tm20_beta.png", plot = last_plot(), 
-       bg = "white", width = 15, height = 12)
+ggsave("../plots/tm100_beta.png", plot = last_plot(), 
+       bg = "white", width = 25, height = 15)
+```
+
+Prediction for kw poems
+
+```{r}
+
 ```
