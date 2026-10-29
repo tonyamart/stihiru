@@ -10,6 +10,7 @@ editor: visual
 library(tidyverse)
 library(tidytext)
 library(topicmodels)
+library(slam)
 
 library(MetBrewer)
 theme_set(theme_minimal())
@@ -38,18 +39,22 @@ kw_ids <- matches %>%
   pull(full_id) %>% 
   unique()
 
+length(kw_ids)
 # 139 poems currently
 ```
 
-Sample 1000 poems + keyword poems; add column keyword(1,0)
+Sample 3000 poems
+
+# TO DO: 
+
+get charlength for Baltic poems, summary, than change total_length cutoff
 
 ```{r}
 summary(stihi$total_length)
 
-
 smpl_ids <- stihi %>% 
   select(full_id, year, total_length) %>% 
-  filter(!full_id %in% kw_ids) %>% 
+  filter(!full_id %in% kw_ids) %>% # remove keyword poems
   filter(total_length < 500) %>% # less than 500 char
   group_by(year) %>% #count(year)
   sample_n(3000) %>% 
@@ -152,13 +157,13 @@ stihi_smpl %>%
 ```
 
 ```{r}
-glimpse(stihi_smpl)
+rm(ukraine_ids, ukraine_ids_smpl)
 ```
 
 ## dtm
 
 ```{r}
-stoplist <- c("и","в","во","не","что","он","на","я","с","со","как","а","то","все","она","так","его","но","ты","к","у","же","вы","за","бы","по","ее","мне","было","вот","от","меня","о","из","ему","теперь","даже","ну","ли","если","или","ни","быть","был","него","до","вас","нибудь","вам","сказал","себя","ей","может","они","есть","ней","для","мы","тебя","их","чем","была","сам","чтоб","без","будто","чего","себе","под","будет","ж","кто","этот","того","потому","этого","какой","ним","этом","мой","тем","чтобы","нее","были","куда","зачем","всех","можно","при","об","хоть","над","больше","тот","через","эти","нас","про","всего","них","какая","много","разве","сказала","три","эту","моя","свою","этой","перед","лучше","чуть","том","такой","им","более","всю","между","твой","весь", "да", "это", "свой", "нет")
+stoplist <- c("и","в","во","не","что","он","на","я","с","со","как","а","то","все","она","так","его","но","ты","к","у","же","вы","за","бы","по","ее","мне","было","вот","от","меня","о","из","ему","теперь","даже","ну","ли","если","или","ни","быть","был","него","до","вас","нибудь","вам","сказал","себя","ей","может","они","есть","ней","для","мы","тебя","их","чем","была","сам","чтоб","без","будто","чего","себе","под","будет","ж","кто","этот","того","потому","этого","какой","ним","этом","мой","тем","чтобы","нее","были","куда","зачем","всех","можно","при","об","хоть","над","больше","тот","через","эти","нас","про","всего","них","какая","много","разве","сказала","три","эту","моя","свою","этой","перед","лучше","чуть","том","такой","им","более","всю","между","твой","весь", "да", "это", "свой", "нет", "i", "раз", "первый", "два", "три", "четыре", "пять", "второй", "третий", "наш", "б", "г", "ах", "е", "ль", "т", "н", "р", "который", "чей", "ваш", "один")
 
 ```
 
@@ -194,7 +199,10 @@ mod_100 <- LDA(dtm, k = 100, method = "Gibbs",
 beta100 <- tidy(mod_100, matrix = "beta")
 gamma100 <- tidy(mod_100, matrix = "gamma")
 
-save(beta100, gamma100, file = "../data/large/tm_100.rda")
+save(mod_100, beta100, gamma100, file = "../data/large/tm_100.rda")
+
+total_time <- start - Sys.time()
+print(total_time)
 ```
 
 ## lda model
@@ -222,8 +230,117 @@ ggsave("../plots/tm100_beta.png", plot = last_plot(),
        bg = "white", width = 25, height = 15)
 ```
 
-Prediction for kw poems
+## prediction for kw poems
 
 ```{r}
+# create a vec with words included in the dtm
+vocab <- mod_100@terms
 
+# extract Baltic kw poems from full corpus
+# NB: stihi and kw_ids are needed!
+
+balt_tokens <- stihi %>% 
+  filter(full_id %in% kw_ids) %>% 
+  select(full_id, text_lemm) %>% 
+  unnest_tokens(input = text_lemm, output = word, token = "words")
+
+# count word freqs for words from main vocab
+counts <- balt_tokens %>% 
+  filter(word %in% vocab) %>% 
+  count(full_id, word)
+
+ids <- unique(counts$full_id)
+
+# create dtm with the same columns & col order
+dtm_balt <- simple_triplet_matrix(
+  i = match(counts$full_id, ids),
+  j = match(counts$word, vocab),
+  v = counts$n,
+  nrow = length(ids),
+  ncol = length(vocab),
+  dimnames = list(Docs = ids, Terms = vocab)
+)
+
+class(dtm_balt) <- c("DocumentTermMatrix", "simple_triplet_matrix")
+class(dtm_balt)
+
+attr(dtm_balt, "weighting") <- c("term frequency", "tf")
+
+dtm_balt
+# check
+identical(colnames(dtm_balt), vocab)
+length(ids)
+```
+
+Predict
+
+```{r}
+post <- posterior(mod_100, newdata = dtm_balt, control = list(seed = 75))
+theta_balt <- post$topics
+
+gamma_balt <- theta_balt %>% 
+  # write ids as the first column instead of rownames
+  as_tibble(rownames = "full_id") %>% 
+  # pivot to long
+  pivot_longer(!full_id, names_to = "topic", values_to = "gamma") %>% 
+  mutate(topic = as.integer(topic))
+  
+
+glimpse(gamma100)
+glimpse(gamma_balt)
+
+gamma_all <- bind_rows(
+  gamma100  %>% mutate(set = "reference"),
+  gamma_balt %>% mutate(set = "baltic")
+)
+```
+
+# to do
+
+rewrite the model and rda save
+
+## analysis
+
+5000 MFW cut: how much the model sees from each poem
+
+```{r}
+counts_all <- stihi %>% 
+  unnest_tokens(input = text_lemm, output = word, token = "words") %>% 
+  count(full_id, word)
+
+# whole corpus
+cov <- counts_all %>% 
+  filter(!word %in% stoplist) %>% 
+  group_by(full_id) %>% 
+  summarise(
+    n_tokens = sum(n),
+    n_in_vocab = sum(n[word %in% vocab]),
+    coverage = n_in_vocab / n_tokens
+  )
+
+summary(cov)
+
+# sampled 3000/year poems
+cov_sample <- counts_all %>% 
+  filter(full_id %in% unique(gamma100$document)) %>% 
+  group_by(full_id) %>% 
+  summarise(
+    n_tokens = sum(n),
+    n_in_vocab = sum(n[word %in% vocab]),
+    coverage = n_in_vocab / n_tokens
+  )
+
+summary(cov_sample)
+
+# coverage in baltics poems
+cov_balt <- balt_tokens %>% 
+  count(full_id, word) %>% 
+  group_by(full_id) %>% 
+  summarise(
+    n_tokens = sum(n),
+    n_in_vocab = sum(n[word %in% vocab]),
+    coverage = n_in_vocab / n_tokens
+  )
+
+summary(cov_balt)
 ```
