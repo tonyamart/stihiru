@@ -1,0 +1,219 @@
+---
+title: "NER preparation"
+format: md
+editor: visual
+---
+
+## NER
+
+This script finds geographical entities in the text based on a gazetteer.
+
+```{r}
+library(tidyverse)
+library(jsonlite)
+
+options(timeout = 600)
+```
+
+## geonames dataset
+
+### cities
+
+Download cities dataset from Geonames to create a gazetteer
+
+```{r}
+# create a dir in data/
+dir.create("../data/geonames")
+
+download.file(url = "https://download.geonames.org/export/dump/cities15000.zip", # cities with population larger than 15k
+              destfile = "../data/geonames/cities15000.zip")
+
+unzip("../data/geonames/cities15000.zip", 
+      exdir = "../data/geonames/")
+```
+
+Read cities data
+
+```{r}
+cities <- read_tsv(
+  file = "../data/geonames/cities15000.txt",
+  col_names = c("geonameid", "name", "asciiname", "alternatenames",
+                "lat", "lon", "feature_class", "feature_code",
+                "iso", "cc2", "admin1", "admin2", "admin3", "admin4",
+                "population", "elevation", "dem", "timezone", "modified"),
+  col_types = cols(.default = col_character()),
+  quote = "", na = ""
+) %>% 
+  mutate(population = as.numeric(population),
+         lat = as.numeric(lat),
+         lon = as.numeric(lon))
+
+glimpse(cities)
+```
+
+Check Latvian locations
+
+```{r}
+cities %>% 
+  filter(iso == "LV") %>% 
+  select(name, population, alternatenames) %>% 
+  glimpse
+```
+
+### countries
+
+Read json with custom locations & countries list
+
+```{r}
+cfg <- read_json("../data/geonames/config.json")
+scope <- names(cfg$countries)
+
+historical <- c("SU", "DD", "CS", "YU")
+
+scope_geo <- setdiff(scope, historical)
+scope_geo # list of iso tags for eastern / western block
+```
+
+Download countries data
+
+```{r}
+dir.create("../data/geonames/alt")
+
+for (country in scope_geo) {
+  # merge iso code and .zip as a file path
+  zip_path <- file.path("../data/geonames/alt", 
+                        paste0(country, ".zip"))
+  # if the file doesn't exist, download:
+  if (!file.exists(zip_path)) {
+    download.file(paste0("https://download.geonames.org/export/dump/alternatenames/", country, ".zip"),
+                  destfile = zip_path)
+  }
+  unzip(zip_path, exdir = "../data/geonames/alt")
+}
+```
+
+```{r}
+read_alt <- function(cc) {
+  read_tsv(file.path("../data/geonames/alt", paste0(cc, ".txt")),
+           col_names = c("alt_id", "geonameid", "lang", "ru_name",
+                         "is_preferred", "is_short", "is_colloquial", "is_historic",
+                         "from", "to"),
+           col_types = cols(.default = col_character()),
+           quote = "", na = "") %>% 
+    filter(lang == "ru") # filter only russian names
+}
+
+alt_ru <- bind_rows(lapply(scope_geo, read_alt))
+```
+
+Attach russian names to cities
+
+```{r}
+cities_ru <- cities %>% 
+  filter(iso %in% scope) %>% 
+  inner_join(alt_ru, by = "geonameid")
+
+cities_ru %>% 
+  filter(iso == "LV") %>% 
+  select(name, ru_name, is_preferred, is_historic)
+```
+
+Extract countries we're interested in from config
+
+```{r}
+countries <- tibble(
+  iso = names(cfg$countries),
+  bloc = sapply(cfg$countries, function(x) x$bloc),
+  country_en = sapply(cfg$countries, function(x) x$name_en)
+)
+
+countries
+```
+
+Create cleaner place table
+
+```{r}
+places_geonames <- cities_ru %>% 
+  # drop historical names from Geonames for now
+  filter(is.na(is_historic),
+         population >= cfg$min_population) %>% 
+  left_join(countries, by = "iso") %>% 
+  transmute(place_id = paste0("gn_", geonameid),
+            ru_name, en_name = name, type = "city",
+            iso, bloc, population, lat, lon) %>% 
+  distinct()
+
+places_geonames %>% glimpse
+```
+
+Add historical names from config
+
+```{r}
+aliases <- bind_rows(lapply(cfg$city_aliases, as_tibble))
+
+places_alias <- aliases %>% 
+  # add geonames data based on iso & english name
+  inner_join(cities, by = c("iso", "target" = "asciiname")) %>% 
+  # add data on country & bloc
+  left_join(countries, by = "iso") %>% 
+  transmute(place_id = paste0("gn_", geonameid),
+            ru_name = alias, en_name = name, type = "city",
+            iso, bloc, population, lat, lon)
+
+anti_join(aliases, cities, by = c("iso", "target" = "asciiname"))
+
+glimpse(places_alias)
+```
+
+Add extra places
+
+```{r}
+# remove comment lines from json
+extras <- Filter(function(e) !is.null(e$names), cfg$extra_places)
+
+# transform json to table
+extras_tbl <- bind_rows(lapply(extras, function(e) tibble(
+  ru_name = unlist(e$names),
+  en_name = e$en,
+  type = e$type,
+  iso = e$iso,
+  # "Baltics" have no iso or bloc info, so keep them like that
+  own_bloc = if (is.null(e$bloc)) NA_character_ else e$bloc
+)))
+
+# attach geonames data to this
+places_extra <- extras_tbl %>% 
+  # attach geonames city data
+  left_join(cities %>% select(geonameid, asciiname, 
+                              iso, population, lat, lon), 
+            by = c("iso", "en_name" = "asciiname")) %>% 
+  # attach country-bloc data from config
+  left_join(countries %>% select(iso, bloc), 
+            by = "iso") %>% 
+  mutate(place_id = if_else(type == "city" & !is.na(geonameid),
+                            paste0("gn_", geonameid),
+                            paste0("extra_", iso, "_", en_name)),
+         # merge baltics bloc and other normal ones (supress NA)
+         bloc = coalesce(own_bloc, bloc)) %>% 
+  select(place_id, ru_name, en_name, type, iso, bloc, population, lat, lon)
+
+places_extra %>% 
+  filter(iso == "LV")
+```
+
+Stack the three tables together
+
+```{r}
+places <- bind_rows(places_geonames,
+                    places_alias, 
+                    places_extra) %>% 
+  distinct()
+
+nrow(places)
+
+places %>% 
+  filter(iso == "LV") %>% 
+  arrange(place_id)
+
+glimpse(places)
+```
