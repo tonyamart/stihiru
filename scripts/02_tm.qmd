@@ -45,7 +45,7 @@ length(kw_ids)
 
 Sample 3000 poems
 
-# TO DO: 
+# TO DO:
 
 get charlength for Baltic poems, summary, than change total_length cutoff
 
