@@ -31,13 +31,13 @@
     "SI": {"bloc": "east", "name_en": "Slovenia", "names": ["Словения"], "adjectives": ["словенский"]},
     "BA": {"bloc": "east", "name_en": "Bosnia and Herzegovina", "names": ["Босния", "Босния и Герцеговина"], "adjectives": ["боснийский"]},
     "ME": {"bloc": "east", "name_en": "Montenegro", "names": ["Черногория"], "adjectives": ["черногорский"]},
-    "MK": {"bloc": "east", "name_en": "North Macedonia", "names": ["Македония", "Северная Македония"], "adjectives": []},
+    "MK": {"bloc": "east", "name_en": "North Macedonia", "names": ["Македония", "Северная Македония"], "adjectives": ["македонский"]},
     "XK": {"bloc": "east", "name_en": "Kosovo", "names": ["Косово"], "adjectives": ["косовский"]},
     "MN": {"bloc": "east", "name_en": "Mongolia", "names": ["Монголия"], "adjectives": ["монгольский"]},
     "CU": {"bloc": "east", "name_en": "Cuba", "names": ["Куба"], "adjectives": ["кубинский"]},
 
     "SU": {"bloc": "east", "name_en": "USSR", "names": ["СССР", "Советский Союз"], "adjectives": [], "historic": true},
-    "DD": {"bloc": "east", "name_en": "East Germany (GDR)", "names": ["ГДР", "Восточная Германия"], "adjectives": [], "historic": true},
+    "DD": {"bloc": "east", "name_en": "East Germany (GDR)", "names": ["ГДР", "Восточная Германия"], "adjectives": ["гдровский"], "historic": true},
     "CS": {"bloc": "east", "name_en": "Czechoslovakia", "names": ["Чехословакия"], "adjectives": ["чехословацкий"], "historic": true},
     "YU": {"bloc": "east", "name_en": "Yugoslavia", "names": ["Югославия"], "adjectives": ["югославский"], "historic": true},
 

@@ -12,7 +12,7 @@ This script finds geographical entities in the text based on a gazetteer.
 library(tidyverse)
 library(jsonlite)
 
-options(timeout = 600)
+options(timeout = 600) # timeout for max waiting for a download
 ```
 
 ## geonames dataset
@@ -130,23 +130,24 @@ countries <- tibble(
 countries
 ```
 
-Create cleaner place table
+3a. Create cleaner place table
 
 ```{r}
 places_geonames <- cities_ru %>% 
   # drop historical names from Geonames for now
   filter(is.na(is_historic),
-         population >= cfg$min_population) %>% 
+         population >= cfg$min_population, 
+         feature_code != "PPLX") %>% 
   left_join(countries, by = "iso") %>% 
   transmute(place_id = paste0("gn_", geonameid),
             ru_name, en_name = name, type = "city",
             iso, bloc, population, lat, lon) %>% 
   distinct()
 
-places_geonames %>% glimpse
+places_geonames %>% sample_n(nrow(places_geonames)) %>% glimpse
 ```
 
-Add historical names from config
+3b. Add historical names from config
 
 ```{r}
 aliases <- bind_rows(lapply(cfg$city_aliases, as_tibble))
@@ -165,7 +166,7 @@ anti_join(aliases, cities, by = c("iso", "target" = "asciiname"))
 glimpse(places_alias)
 ```
 
-Add extra places
+3c. Add extra places
 
 ```{r}
 # remove comment lines from json
@@ -216,4 +217,140 @@ places %>%
   arrange(place_id)
 
 glimpse(places)
+```
+
+Add the countries list
+
+```{r}
+places_country <- bind_rows(lapply(names(cfg$countries), function(country) tibble(
+  place_id = paste0("country_", country),
+  ru_name = unlist(cfg$countries[[country]]$names),
+  en_name = cfg$countries[[country]]$name_en,
+  type = "country",
+  iso = country,
+  bloc = cfg$countries[[country]]$bloc
+)))
+
+places_country
+```
+
+### ADJ
+
+Extract country-ADJ from config
+
+```{r}
+adj_country <- bind_rows(lapply(names(cfg$countries), function(country) tibble(
+  place_id = paste0("adj_", country),
+  ru_name  = unlist(cfg$countries[[country]]$adjectives),
+  en_name  = cfg$countries[[country]]$name_en,
+  type     = "country_adj",
+  iso      = country,
+  bloc     = cfg$countries[[country]]$bloc
+))) %>% 
+  mutate(ru_name = ifelse(place_id == "adj_SU",
+                          "советский",
+                          ru_name))
+
+adj_country
+```
+
+Create adj from places based on rules
+
+```{r}
+city_adj <- function(n) {
+  s <- str_replace_all(tolower(n), "ё", "e")
+  s <- str_replace(s, "га$", "ж")
+  s <- str_replace(s, "[аяоьиыйе]$", "")
+  s <- str_replace(s, "сс$", "с")
+  if_else(str_detect(s, "ск$"),
+          paste0(s, "ий"),
+          paste0(s, "ский"))
+}
+
+# test the function
+city_adj(c("Прага", "Рига", "Варшава", "Минск", "Одесса", "Тбилиси", "Вильнюс", "Берлин"))
+```
+
+Extract city adjectives present in the current corpus
+
+```{r}
+corpus_lemma <- read_csv("../data/large/lemmas.csv") %>% 
+  distinct(lemma)
+
+adj_city_check <- places %>% 
+  # skip multi-word cities
+  filter(type == "city", !str_detect(ru_name, " ")) %>% 
+  mutate(adj = city_adj(ru_name)) %>% 
+  semi_join(corpus_lemmas, by = c("adj" = "lemma")) %>% 
+  filter(!adj %in% unlist(cfg$adjective_blocklist)) %>% 
+  distinct(place_id, adj, en_name, iso, bloc, population)
+
+nrow(adj_city_review)
+write_csv(adj_city_check, "../data/geonames/city_adj_check.csv")
+```
+
+Create gazetteer
+
+```{r}
+gaz <- bind_rows(places_geonames, places_alias,
+                 places_country, adj_country) %>% 
+  mutate(key = ru_name %>% 
+           tolower() %>% 
+           str_replace_all("ё", "e") %>% 
+           str_replace_all("-", " ") %>% 
+           str_squish(), # removes extra spaces
+         n_words = str_count(key, " ") + 1) %>% 
+  distinct(key, place_id, .keep_all = TRUE)
+
+glimpse(gaz)
+count(gaz, type)
+count(gaz, n_words)
+
+# omographs for cleaning
+x <- gaz %>% 
+  group_by(key) %>% 
+  filter(n_distinct(place_id) > 1) %>% 
+  arrange(key) %>% 
+  select(key, place_id, en_name, type, iso, population)
+
+x
+
+write_csv(x, "../data/geonames/keys_check.csv")
+```
+
+Remove errors
+
+```{r}
+drop_keys <- c("корона", "кантон", "ван", "латина",
+               "аврора", "ален", "виктория", "барри", "джексон", "линкольн",
+               "ньютон", "гамильтон", "лоренс", "лоуренс",
+               "колумбия", "александрия", "конкорд",
+               "македонский")
+
+prefer <- tribble(
+  ~key, ~place_id,
+  "толедо", "gn_2510409",
+  "орлеан", "gn_2989317"
+)
+
+gaz_cln <- gaz %>% 
+  filter(!key %in% drop_keys) %>% 
+  # creates preferred column with TRUE/FALSE
+  # it paste key+place_id and then do the same for prefer table
+  # if it's a match with prefer, it turns T
+  mutate(preferred = paste(key, place_id) %in% paste(prefer$key,
+                                                     prefer$place_id)) %>% 
+  group_by(key) %>% 
+  # arrange countries and cities of different population
+  # to select (slice) only 1 top one of the group
+  # solves issues like Luxembourg the city vs luxembourg the country
+  # we prefer either country of bigger city here
+  # (that's by orlean and toledo needed a manual fix)
+  arrange(desc(preferred), type != "country", desc(population),
+          .by_group = TRUE) %>% 
+  slice(1) %>% 
+  ungroup() %>% 
+  select(-preferred)
+  
+gaz_cln %>% count(key) %>% filter(n > 1)
 ```
