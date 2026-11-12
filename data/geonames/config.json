@@ -70,11 +70,6 @@
   "city_adjective_min_population": 300000,
   "adjective_blocklist": ["сталинский", "ленинский", "ждановский", "ворошиловградский", "артемовский", "николаевский", "каринский", "уральский", "колумбийский", "флоридский", "латинский", "русский", "романский", "славянский", "олимпийский", "барский", "егерский", "деканский", "перовский", "касперский", "норманский", "петропавловский", "борисоглебский", "двинский", "оксфордский", "кентский", "тройский", "портландский", "ольгинский"],
 
-  "_admin1_note": "GeoNames admin1 codes for Germany: 11 Brandenburg, 12 Mecklenburg-Vorpommern, 13 Saxony, 14 Saxony-Anhalt, 15 Thuringia (= former GDR), 16 Berlin.",
-  "admin1_bloc_override": {
-    "DE": {"11": "east", "12": "east", "13": "east", "14": "east", "15": "east", "16": "both"}
-  },
-
   "_aliases_note": "Old / alternative Russian names. target = English city name in GeoNames (accents are ignored).",
   "city_aliases": [
     {"alias": "Тифлис", "iso": "GE", "target": "Tbilisi"},
@@ -107,7 +102,7 @@
   "extra_places": [
     {"_comment": "HISTORICAL REGIONS (moved here from the country list: they are regions, not countries)"},
     {"names": ["Курляндия", "Курземе"], "en": "Courland (Kurzeme)", "type": "region", "iso": "LV"},
-    {"names": ["Лифляндия"], "en": "Livonia (historical; N Latvia + S Estonia)", "type": "region", "iso": "LV"},
+    {"names": ["Лифляндия", "Ливония"], "en": "Livonia (historical; N Latvia + S Estonia)", "type": "region", "iso": "LV"},
     {"names": ["Эстляндия"], "en": "Estland (historical Estonian governorate)", "type": "region", "iso": "EE"},
     {"names": ["Балтия", "Прибалтика"], "en": "Baltic states (Baltia)", "type": "region", "iso": "BALT", "bloc": "east"},
     {"names": ["прибалтийский"], "en": "Baltic states (Baltia)", "type": "country_adj", "iso": "BALT", "bloc": "east"},
