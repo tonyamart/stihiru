@@ -1,0 +1,1021 @@
+---
+title: "NER preparation"
+format: md
+editor: visual
+---
+
+## NER
+
+This script finds geographical entities in the text based on a gazetteer.
+
+```{r}
+library(tidyverse)
+library(tidytext)
+library(jsonlite)
+library(rnaturalearth)
+
+options(timeout = 600) # timeout for max waiting for a download
+```
+
+## geonames dataset
+
+### cities - geonames
+
+Download cities dataset from Geonames to create a gazetteer: cities with population larger than 15k
+
+```{r, eval=FALSE}
+# create a dir in data/
+dir.create("../data/geonames")
+
+download.file(url = "https://download.geonames.org/export/dump/cities15000.zip", # cities with population larger than 15k
+              destfile = "../data/geonames/cities15000.zip")
+
+unzip("../data/geonames/cities15000.zip", 
+      exdir = "../data/geonames/")
+```
+
+Read cities data
+
+```{r}
+cities <- read_tsv(
+  file = "../data/geonames/cities15000.txt",
+  col_names = c("geonameid", "name", "asciiname", "alternatenames",
+                "lat", "lon", "feature_class", "feature_code",
+                "iso", "cc2", "admin1", "admin2", "admin3", "admin4",
+                "population", "elevation", "dem", "timezone", "modified"),
+  col_types = cols(.default = col_character()),
+  quote = "", na = ""
+) %>% 
+  mutate(population = as.numeric(population),
+         lat = as.numeric(lat),
+         lon = as.numeric(lon))
+
+glimpse(cities)
+```
+
+Check Latvian locations
+
+```{r}
+cities %>% 
+  filter(iso == "LV") %>% 
+  select(name, population, alternatenames) %>% 
+  glimpse
+```
+
+### custom list
+
+Read config.json with custom locations & countries list
+
+```{r}
+cfg <- read_json("../data/geonames/config.json")
+scope <- names(cfg$countries)
+
+historical <- c("SU", "DD", "CS", "YU")
+
+scope_geo <- setdiff(scope, historical)
+scope_geo # list of iso tags for eastern / western block
+```
+
+Download countries data to add russian names etc.
+
+```{r, eval=FALSE}
+dir.create("../data/large/alt")
+
+for (country in scope_geo) {
+  # merge iso code and .zip as a file path
+  zip_path <- file.path("../data/large/alt", 
+                        paste0(country, ".zip"))
+  # if the file doesn't exist, download:
+  if (!file.exists(zip_path)) {
+    download.file(paste0("https://download.geonames.org/export/dump/alternatenames/", country, ".zip"),
+                  destfile = zip_path)
+  }
+  unzip(zip_path, exdir = "../data/large/alt")
+}
+```
+
+```{r}
+# read the data 
+read_alt <- function(cc) {
+  read_tsv(file.path("../data/large/alt", paste0(cc, ".txt")),
+           col_names = c("alt_id", "geonameid", "lang", "ru_name",
+                         "is_preferred", "is_short", "is_colloquial", "is_historic",
+                         "from", "to"),
+           col_types = cols(.default = col_character()),
+           quote = "", na = "") %>% 
+    filter(lang == "ru") # filter only russian names
+}
+
+alt_ru <- bind_rows(lapply(scope_geo, read_alt))
+```
+
+Attach russian names to cities
+
+```{r}
+cities_ru <- cities %>% 
+  filter(iso %in% scope) %>% 
+  inner_join(alt_ru, by = "geonameid")
+
+cities_ru %>% 
+  filter(iso == "LV") %>% 
+  select(name, ru_name, is_preferred, is_historic)
+```
+
+Extract countries we're interested in from config
+
+```{r}
+countries <- tibble(
+  iso = names(cfg$countries),
+  bloc = sapply(cfg$countries, function(x) x$bloc),
+  country_en = sapply(cfg$countries, function(x) x$name_en)
+)
+
+countries
+```
+
+## create gazetteer
+
+### gn places
+
+3a. Create cleaner place table based on geonames
+
+```{r}
+places_geonames <- cities_ru %>% 
+  # drop historical names from Geonames for now
+  filter(is.na(is_historic),
+         population >= cfg$min_population, 
+         feature_code != "PPLX") %>% 
+  left_join(countries, by = "iso") %>% 
+  transmute(place_id = paste0("gn_", geonameid),
+            ru_name, en_name = name, type = "city",
+            iso, bloc, population, lat, lon) %>% 
+  distinct()
+
+places_geonames %>% sample_n(nrow(places_geonames)) %>% glimpse
+```
+
+### hist -config
+
+3b. Add historical names from config
+
+```{r}
+aliases <- bind_rows(lapply(cfg$city_aliases, as_tibble))
+
+places_alias <- aliases %>% 
+  # add geonames data based on iso & english name
+  inner_join(cities, by = c("iso", "target" = "asciiname")) %>% 
+  # add data on country & bloc
+  left_join(countries, by = "iso") %>% 
+  transmute(place_id = paste0("gn_", geonameid),
+            ru_name = alias, en_name = name, type = "city",
+            iso, bloc, population, lat, lon)
+
+anti_join(aliases, cities, by = c("iso", "target" = "asciiname"))
+
+glimpse(places_alias)
+```
+
+### extra -config
+
+3c. Add extra places
+
+```{r}
+# remove comment lines from json
+extras <- Filter(function(e) !is.null(e$names), cfg$extra_places)
+
+# transform json to table
+extras_tbl <- bind_rows(lapply(extras, function(e) tibble(
+  ru_name = unlist(e$names),
+  en_name = e$en,
+  type = e$type,
+  iso = e$iso,
+  # "Baltics" have no iso or bloc info, so keep them like that
+  own_bloc = if (is.null(e$bloc)) NA_character_ else e$bloc
+)))
+
+# attach geonames data to this
+places_extra <- extras_tbl %>% 
+  # attach geonames city data
+  left_join(cities %>% select(geonameid, asciiname, 
+                              iso, population, lat, lon), 
+            by = c("iso", "en_name" = "asciiname")) %>% 
+  # attach country-bloc data from config
+  left_join(countries %>% select(iso, bloc), 
+            by = "iso") %>% 
+  mutate(place_id = if_else(type == "city" & !is.na(geonameid),
+                            paste0("gn_", geonameid),
+                            paste0("extra_", iso, "_", en_name)),
+         # merge baltics bloc and other normal ones (supress NA)
+         bloc = coalesce(own_bloc, bloc)) %>% 
+  select(place_id, ru_name, en_name, type, iso, bloc, population, lat, lon)
+
+places_extra %>% 
+  filter(iso == "LV")
+```
+
+### countries
+
+Add the countries list
+
+```{r}
+places_country <- bind_rows(lapply(names(cfg$countries), function(country) tibble(
+  place_id = paste0("country_", country),
+  ru_name = unlist(cfg$countries[[country]]$names),
+  en_name = cfg$countries[[country]]$name_en,
+  type = "country",
+  iso = country,
+  bloc = cfg$countries[[country]]$bloc
+)))
+
+places_country
+```
+
+### ADJ
+
+Extract country-ADJ from config
+
+```{r}
+adj_country <- bind_rows(lapply(names(cfg$countries), function(country) tibble(
+  place_id = paste0("adj_", country),
+  ru_name  = unlist(cfg$countries[[country]]$adjectives),
+  en_name  = cfg$countries[[country]]$name_en,
+  type     = "country_adj",
+  iso      = country,
+  bloc     = cfg$countries[[country]]$bloc
+))) %>% 
+  mutate(ru_name = ifelse(place_id == "adj_SU",
+                          "советский",
+                          ru_name))
+
+adj_country
+```
+
+Create adj from places based on rules
+
+```{r}
+city_adj <- function(n) {
+  s <- str_replace_all(tolower(n), "ё", "e")
+  s <- str_replace(s, "га$", "ж")
+  s <- str_replace(s, "[аяоьиыйе]$", "")
+  s <- str_replace(s, "сс$", "с")
+  if_else(str_detect(s, "ск$"),
+          paste0(s, "ий"),
+          paste0(s, "ский"))
+}
+
+# test the function
+city_adj(c("Прага", "Рига", "Варшава", "Минск", "Одесса", "Тбилиси", "Вильнюс", "Берлин"))
+```
+
+Extract city adjectives present in the current corpus
+
+```{r}
+corpus_lemmas <- read_csv("../data/large/lemmas.csv") %>% 
+  distinct(lemma)
+
+adj_city_check <- places_geonames %>% 
+  # skip multi-word cities
+  filter(type == "city", !str_detect(ru_name, " ")) %>% 
+  mutate(adj = city_adj(ru_name)) %>% 
+  semi_join(corpus_lemmas, by = c("adj" = "lemma")) %>% 
+  filter(!adj %in% unlist(cfg$adjective_blocklist)) %>% 
+  distinct(place_id, adj, en_name, iso, bloc, population)
+
+nrow(adj_city_check)
+# write_csv(adj_city_check, "../data/geonames/city_adj_check.csv")
+```
+
+Clean adjectives list
+
+```{r}
+adj_drop <- c("охотский", "самарский", "черноморский", 
+              "первомайский", "покровский",
+              "шахтерский", "стахановский", "юпитерский", 
+              "вифлеемский", "марский",
+              "ларский", "бранденбургский", "йоркский",
+              "гамбургский", "бременский", "римский",
+              "соколовский", "ивановский", "троянский",
+              "дзержинский", "курский", "хамский", "орловский",
+              "флотский", "ларский", "каменский",
+              "ханский", "ланский", "горский",
+              "папский", "рский", "октябрьский", 
+              "шахтинский", "панфиловский", "охотский",
+              "ярославский", "люблинский", "августовский",
+              "плешевский", "майский", "казанский",
+              "лебединский", "вознесенский", "владимирский",
+              "вишневский", "переяславский", "покровский",
+              "обуховский", "самарский", "сорокинский", 
+              "покровский", "подольский", "кировский", 
+              "долинский", "бродский", "богуславский",
+              "юпитерский", "адский", "петербургский",
+              "дерский", "мединский", "менторский",
+              "чеширский") # likely not geo adj
+
+adj_city <- adj_city_check %>% 
+  filter(!adj %in% adj_drop,
+         !(adj == "луганский" & iso == "CH"),
+         !(adj == "бендерский" & iso == "MD")) %>% 
+  transmute(place_id = paste0("adj_", place_id),
+            ru_name = adj, en_name,
+            type = "city_adj", iso, bloc, population)
+
+adj_city
+
+rm(adj_city_check)
+```
+
+### demonyms -config
+
+```{r}
+dem_country <- bind_rows(lapply(names(cfg$demonyms), function(country) tibble(
+  iso     = country,
+  ru_name = unlist(cfg$demonyms[[country]])
+))) %>% 
+  filter(!ru_name %in% unlist(cfg$demonym_blocklist)) %>% 
+  left_join(countries, by = "iso") %>% 
+  transmute(place_id = paste0("dem_", iso),
+            ru_name, en_name = country_en,
+            type = "demonym", iso, bloc) %>% 
+  filter(!ru_name %in% c("чухонец", "чухонка")) # moved to pejoratives
+
+dem_country
+```
+
+### pejoratives -config
+
+```{r}
+pej_country <- bind_rows(lapply(names(cfg$pejoratives), function(country) tibble(
+  iso     = country,
+  ru_name = unlist(cfg$pejoratives[[country]])
+))) %>% 
+  filter(!ru_name %in% unlist(cfg$pejorative_blocklist)) %>% 
+  left_join(countries, by = "iso") %>% 
+  mutate(country_en = coalesce(country_en, recode(iso,
+                                                  BALT = "Baltic states (Baltia)", EU = "Europe (EU)",
+                                                  RU = "Russia", XX = "generic (no single country)")),
+         bloc = coalesce(bloc, recode(iso, BALT = "east", EU = "west",
+                                      .default = NA_character_))) %>% 
+  transmute(place_id = paste0("pej_", iso),
+            ru_name, en_name = country_en,
+            type = "pejorative", iso, bloc)
+
+pej_country
+```
+
+### merge gazetteer
+
+```{r}
+gaz <- bind_rows(places_geonames, places_alias, places_extra,
+                 places_country, adj_country, adj_city,
+                 dem_country, pej_country) %>% 
+  mutate(key = ru_name %>% 
+           str_remove("\\s*\\(.*\\)") %>% # drop names with () 
+           tolower() %>% 
+           str_replace_all("ё", "е") %>% 
+           str_replace_all("-", " ") %>% 
+           str_squish(), # removes extra spaces
+         n_words = str_count(key, " ") + 1) %>% 
+  filter(!str_detect(key, "[a-z]")) %>% # remove words with Latin characters
+  distinct(key, place_id, .keep_all = TRUE) 
+
+glimpse(gaz)
+count(gaz, type)
+count(gaz, n_words)
+
+# omographs for cleaning
+# x <- gaz %>% 
+#   group_by(key) %>% 
+#   filter(n_distinct(place_id) > 1) %>% 
+#   arrange(key) %>% 
+#   select(key, place_id, en_name, type, iso, population)
+# 
+# x
+# 
+# write_csv(x, "../data/geonames/keys_check.csv")
+```
+
+Remove errors
+
+```{r}
+# remove junk from Geonames that's likely won't be locations
+drop_keys <- c("корона", "кантон", "ван", "латина",
+               "аврора", "ален", "виктория", "барри", 
+               "джексон", "линкольн",
+               "ньютон", "гамильтон", "лоренс", "лоуренс",
+               "колумбия", "александрия", "конкорд",
+               "македонский",
+               # ordinary Russian words
+               "мост", "воля", "охота", "роман", "дева", 
+               "сок", "сало", "клей", "мур", "тур", "вон",
+               "ним", "пила", "пилы", "сома", "сомы", "нигде", 
+               "новый", "снежное", "смела", "рудный",
+               "дельта", "миссия", "плантация", "сюрприз", 
+               "сюрпрайз", "гирлянда", "флагами",
+               "нормал", "нормальная", "планом", "пул", 
+               "кент", "бери", "дерби", "рагби", "гера", "зил",
+               # people and first names
+               "лариса", "лида", "мартин", "леви", "аллен", 
+               "эдисон", "франклин", "тейлор", "чандлер",
+               "жданов", "стаханов", "хмельницкий", "шептицкий",
+               # famous elsewhere, assigned to the wrong country
+               "троя", "олимпия", "аркадия", "смирна", "вифлеем", 
+               "ватерлоо", "флорида", "кармель", "мадера",
+               # songs and nicknames
+               "черемушки", "чаир", "жемчужина у моря", "южная столица")
+
+prefer <- tribble(
+  ~key, ~place_id,
+  "толедо", "gn_2510409",
+  "орлеан", "gn_2989317",
+  "орлеанский", "adj_gn_2989317",
+  "днепр", "extra_UA_Dnieper (river)",
+  "бендеры", "pej_UA"
+)
+
+gaz_cln <- gaz %>% 
+  filter(!key %in% drop_keys) %>% 
+  # creates preferred column with TRUE/FALSE
+  # it paste key+place_id and then do the same for prefer table
+  # if it's a match with prefer, it turns T
+  mutate(preferred = paste(key, place_id) %in% paste(prefer$key,
+                                                     prefer$place_id)) %>% 
+  filter(!(key == "ливония" & iso == "US")) %>% # remove US Livonia...
+  filter(key != "софия") %>% 
+  group_by(key) %>% 
+  # arrange countries and cities of different population
+  # to select (slice) only 1 top one of the group
+  # solves issues like Luxembourg the city vs luxembourg the country
+  # we prefer either country of bigger city here
+  # (that's by orlean and toledo needed a manual fix)
+  arrange(desc(preferred), type != "country", desc(population),
+          .by_group = TRUE) %>% 
+  slice(1) %>% 
+  ungroup() %>% 
+  select(-preferred)
+  
+gaz_cln %>% count(key) %>% filter(n > 1)
+
+glimpse(gaz_cln)
+# write_csv(gaz_cln, file = "../data/geonames/keys_check.csv")
+```
+
+Tokenize gazetteer to compare with lemmas
+
+```{r}
+gaz_tokenized <- gaz_cln %>% 
+  separate_rows(key, sep = " ") %>% 
+  distinct(word = key) # rename column "key" to "word" in distinct
+
+gaz_tokenized
+
+write_csv(gaz_tokenized, file = "../data/geonames/gaz_tokens.csv")
+```
+
+Return lemmatized location lemmas
+
+```{r}
+gaz_lemmas <- read_csv("../data/geonames/gaz_lemmas.csv") %>% 
+  select(-`...1`) %>% 
+  mutate(lemma = str_replace_all(lemma, "ё", "е"))
+glimpse(gaz_lemmas)
+```
+
+```{r}
+# lemmas that cannot be added to the gazetteer
+drop_lemmas <- c(
+  # ordinary words
+  "аверс", "бред", "бремя", "быт", "векша", "вист", "вран", "галл", "гриль", "делать",
+  "загребать", "истлевать", "кал", "канат", "канна", "катание", "конина", "корчить",
+  "кудрый", "лозовый", "мара", "матерый", "муха", "ниша", "орда", "орать", "пороть",
+  "порт", "пул", "риза", "роль", "рой", "руб", "рубить", "семья", "сидень", "скок",
+  "сольный", "сума", "таком", "темп", "теплица", "тиран", "фара", "фонтан", "херня",
+  "чина", "шумный", "яловый", "биг", "бола", "мес", "сек", "ден", "торок", "тернь",
+  # first names
+  "арон", "бова", "жора", "лара", "леха", "жилин", "шарлотта", "яким",
+  # multi-word keys that read as ordinary phrases
+  "белый церковь", "прага полдень", "сено мало",
+  "волос", "ровно", "вена", "росток", "масса", "брайан", "уоррен", "бат", "антрацит",
+  "мерс", "брага", "зеница", "колон", "хьюстон", "леон", "печ", "гардина", "окать",
+  "торрент", "афин", "специя", "меридиан", "марсель", "брик", "палатин", "бутло",
+  "декан", "мо", "иер", "мобил", "лорка", "николаев", "велес", "элизабет", "фредерик",
+  "эдмон", "аскер", "цицерон", "лимерик", "кру", "янин", "лестер", "лозовая", "котка",
+  "норман", "эри", "санта барбара", "ольгин", "нап", "актон", "тайлер", "лоуэлл", "муш",
+  # ordinary words
+  "пальма", "киль", "саванна", "турне", "ларго", "сплит", "йена", "белек", "мескит",
+  "бордо", "колка", "рыбник", "манси", "марсала", "асти", "изюм",
+  # people, characters, brands
+  "бисмарк", "батман", "милтон", "лафайет", "ливингстон", "вальехо", "флинт", "каспер",
+  "роджерс", "ричардсон", "логан", "каган", "честерфилд", "глостер", "борисов", "навои",
+  "манас", "ламия", "алька", "райна", "сильван", "санта мария",
+  # well known as a different place
+  "юпитер", "агра", "порт артур", "петропавловск",
+  # garbled lemmas, probably from other words
+  "клиша", "эвр", "удин", "кан", "савон", "серен", "корбь", "злина", "дарь", "сантить",
+  "унн", "конро", "юрьев",
+  # more lemmas
+  # very frequent ordinary words (these would wreck the masking)
+  "мир", "папа", "сам", "цель", "южный", "эра", "итак", "жара", "драма",
+  "империя", "колония", "исток", "покров", "полиция", "сарай", "табор",
+  "ром", "мина", "мол", "сет", "бор", "фонд", "лира", "крем", "курица",
+  "гореть", "брить", "санки", "хомут", "хилый", "текучий", "рыбачий",
+  "вишневый", "вишнев", "грант", "тупеть",
+  # less frequent ordinary words
+  "кальмар", "ломбард", "алебастр", "ментор", "марганец", "живец",
+  "травник", "стерлинг", "флорин", "оранж", "тумба", "шхуна", "динар",
+  "кайло", "клев", "струг", "писька", "срать", "кака", "чу", "шу", "ро", "оф",
+  # first names
+  "владимир", "ярослав", "белл", "белла", "карина", "лера", "лена",
+  "майя", "филя",
+  # people, peoples, brands
+  "гот", "гус", "смолянин", "бард", "абай", "евклид", "стендаль",
+  "панфилов", "розенберг", "монро", "боуи", "джоплин", "клинтон",
+  "уилсон", "уитни", "андерсон", "арнольд", "гилберт", "гэри", "паркер",
+  "нокиа", "винчестер",
+  # a different, better-known place (several are Russian)
+  "петербург", "пекин", "пекинский", "эрмитаж", "подольск", "светлогорск",
+  "истра", "алания", "троя", "панама", "панамский", "лима", "монтан",
+  "тринидад", "мельбурн", "церер",
+  # multi-word keys that read as ordinary phrases
+  "желтый вода", "кантри клуб", "северный парк",
+  
+  # list of places likely meaning sth else
+  "буде", "васильков", "феодосий", "нит", "лаг", "агдам", "юма", "кей", 
+  "маран", "верн", "верт", "дей", "кингстон", "кул", "лары", "рез", "рогачев", 
+  "беснь", "вац", "камена", "плевна", "хелена", "челси", "боярка", "либерти", 
+  "мут", "невер", "дре", "дувр", "снек", 
+  
+  "атланта", "бостон", "радом", "раздан", "тила", "тун", 
+  "падуя", "словенка", "карст", "тинный", "салт", "люцерн", "сиена",
+  "пиза", "турку", "краковский", "нарвский",   # Нарвская застава / ворота in St Petersburg
+  # people (authors' signatures, or famous people)
+  "серик", "карлайла", "ягодина", "сегед", "колин", "салем", "земун",
+  "келлер", "дентон", "шервуд", "шелтон", "мюррей", "галифакс",
+  "дорчестер", "арлингтон", "эймс", "карвин", "вустер", "мартинес",
+  "ландау", "куинси", "ромни", "сент джон", "гелена", "ланкастер",
+  "болтон", "оффенбах", "роттердамский", "бомонт",
+  # a different place from what is in the gazetteer
+  "дубно", "аксай", "карлово", "крайова", "риволя",  
+  "бонди", "вудсток", "бристоль", "линден",
+  # words from other languages 
+  "ош", "бех", "эвер", "деж", "эгер", "айк", "гап", "кула", "кель",
+  "пирей", "алтун", "йер", "перт", "лерт", "менить", "тусон", "вако",
+  "нант", "русе", "стрый"
+)
+
+
+```
+
+```{r}
+gaz_min <- gaz_cln %>% 
+  filter(n_words <= 4) %>%  # keep only shorter ones
+  mutate(gaz_row = row_number())
+
+# merge the lemmas together for multiword locations
+lemma_keys <- gaz_min %>% 
+  # select only row numbers and words
+  select(gaz_row, word = key) %>% 
+  # tokenise
+  separate_rows(word, sep = " ") %>% 
+  left_join(gaz_lemmas, by = "word") %>% 
+  mutate(lemma = coalesce(lemma, word)) %>%  # keep word if no lemma found
+  group_by(gaz_row) %>% 
+  summarise(lemma_key = paste(lemma, collapse = " "), .groups = "drop")
+
+# glimpse(lemma_keys)
+
+# connect lemmatized loc names to their data
+gaz_fin <- gaz_min %>% 
+  left_join(lemma_keys, by = "gaz_row") %>% 
+  filter(!(lemma_key %in% drop_lemmas & type != "pejorative")) %>% 
+  select(-gaz_row)
+
+glimpse(gaz_fin)
+
+# write_csv(gaz_fin, file = "../data/geonames/gaz_check.csv")
+```
+
+Deduplication
+
+```{r}
+gaz_fin <- gaz_fin %>% 
+  distinct(lemma_key, place_id, .keep_all = TRUE) %>% 
+  group_by(lemma_key) %>% 
+  arrange(type != "country", desc(population), .by_group = TRUE) %>% 
+  slice(1) %>% 
+  ungroup()
+
+glimpse(gaz_fin)
+```
+
+Add lat/lon coordinates for countries
+
+```{r}
+country_pts <- ne_countries(scale = "medium",
+                            returnclass = "sf") %>% 
+  sf::st_drop_geometry() %>% 
+  transmute(iso = iso_a2_eh, c_lat = label_y, c_lon = label_x) %>% 
+  filter(iso != "-99")
+
+country_pts
+
+# coordinates for historical states
+hist_pts <- tribble(
+  ~iso,   ~c_lat, ~c_lon,
+  "SU",   55.76,  37.62,     # Moscow; otherwise use 60, 90 for the "middle" of the USSR
+  "DD",   52.30,  12.80,
+  "CS",   49.60,  17.00,
+  "YU",   44.00,  20.60,
+  "BALT", 57.00,  24.50,
+  "EU",   50.85,   4.35
+)
+
+country_pts <- bind_rows(country_pts, hist_pts)
+
+setdiff(c(scope, "BALT"), country_pts$iso) # check if all countries are with coords now
+```
+
+Attach coordinates to the gazetteer: cities&adj already have them from geonames, attach coountries
+
+```{r}
+city_xy <- gaz_fin %>% 
+  filter(str_starts(place_id, "gn_"), !is.na(lat)) %>% 
+  distinct(place_id, city_lat = lat, city_lon = lon)
+
+places_xy <- gaz_fin %>% 
+  distinct(place_id, en_name, type, iso, bloc) %>% 
+  mutate(base_id = str_remove(place_id, "^adj_")) %>% 
+  left_join(city_xy, by = c("base_id" = "place_id")) %>% # attach known city coords
+  left_join(country_pts, by = "iso") %>% # attach countries via iso for the rest
+  mutate(coord_source = ifelse(!is.na(city_lat), "city", "country"), # keep the coor source
+         lat = coalesce(city_lat, c_lat),
+         lon = coalesce(city_lon, c_lon)) %>% 
+  select(place_id, en_name, type, iso, bloc, lat, lon, coord_source)
+
+count(places_xy, type, coord_source)
+places_xy %>% filter(is.na(lat)) # should be 0
+
+places_xy
+```
+
+Attach coordinates to gazetteer
+
+```{r}
+gaz_full <- gaz_fin %>% 
+  left_join(places_xy %>% distinct(place_id, .keep_all = TRUE) %>% 
+              select(place_id, lat_add = lat, lon_add = lon, coord_source), 
+            by = "place_id", 
+            relationship = "many-to-one") %>% 
+  mutate(lat = coalesce(lat, lat_add),
+         lon = coalesce(lon, lon_add)) %>% 
+  select(-lat_add, -lon_add)
+```
+
+Check
+
+```{r}
+gaz_fin %>% 
+  filter(n_words > 1) %>% 
+  sample_n(5)
+
+gaz_fin %>% 
+  count(type)
+
+gaz_fin %>% 
+  count(lemma_key) %>% 
+  filter(n > 1) # should be 0
+
+gaz_lemmas %>% 
+  count(word) %>% 
+  filter(n > 1) # should be 0, otherwise joining lemmas creates duplicates
+
+# entries from config that got lost on the way (key collision, drop list, lemma)
+bind_rows(dem_country, pej_country) %>% 
+  mutate(key = str_replace_all(tolower(ru_name), "ё", "е")) %>% 
+  anti_join(gaz_fin, by = c("key", "place_id")) %>% 
+  select(ru_name, type, place_id)
+
+# how mystem lemmatised the slang
+gaz_fin %>% filter(type == "pejorative") %>% select(ru_name, lemma_key)
+```
+
+Save
+
+```{r}
+write_csv(gaz_full, file = "../data/geonames/gaz_full.csv")
+```
+
+## parse corpus
+
+Read gazetteer and the corpus
+
+```{r}
+gaz <- read_csv("../data/geonames/gaz_full.csv")
+
+corpus_lemmas <- read_csv("../data/large/lemmas.csv") %>% 
+  select(word, lemma) %>% 
+  mutate(lemma = str_replace_all(lemma, "ё", "е"))
+
+# poems <- read_csv("../data/10poems.csv") # test sample
+poems <- readRDS("../data/large/stihiru_lem.rds")
+glimpse(poems)
+```
+
+Search for lemmas from the gazetteer in the corpus
+
+```{r, eval = FALSE}
+tokens <- poems %>% 
+  select(id, text) %>% 
+  unnest_tokens(input = text, output = word) %>% 
+  group_by(id) %>% 
+  mutate(position = row_number(),
+         lemma = NA_character_) %>% 
+  ungroup() %>% 
+  select(-lemma) %>% 
+  left_join(corpus_lemmas, by = "word") %>% 
+  mutate(lemma = coalesce(lemma, word)) %>% # safe if no lemma found accidentely
+  group_by(id) %>% 
+  mutate(next1 = lead(lemma, 1),
+         next2 = lead(lemma, 2), 
+         next3 = lead(lemma, 3)) %>% # looks for the next (+1, +2, +3) lemmas in the column
+  ungroup()
+
+tokens
+```
+
+Find matches
+
+```{r, eval = FALSE}
+hits <- bind_rows(
+  tokens %>% mutate(gram = lemma, n_words = 1), 
+  tokens %>% filter(!is.na(next1)) %>% mutate(gram = paste(lemma, next1), n_words = 2),
+  tokens %>% filter(!is.na(next2)) %>% mutate(gram = paste(lemma, next1, next2), n_words = 3),
+  tokens %>% filter(!is.na(next3)) %>% mutate(gram = paste(lemma, next1, next2, next3), n_words = 4)
+) %>% 
+  inner_join(gaz_fin, by = c("gram" = "lemma_key", "n_words")) %>% 
+  transmute(id, start = position, 
+            end = position + n_words - 1,
+            n_words, 
+            gram,
+            place_id, 
+            en_name, 
+            type, iso, bloc, lat, lon)
+  
+hits
+```
+
+```{r, eval = FALSE}
+# remove duplicated hist as "рижский" and "рижский залив" 
+
+covered <- hits %>% 
+  inner_join(hits, by = "id", suffix = c("", "_long"), 
+             relationship = "many-to-many") %>% 
+  filter(n_words_long > n_words, 
+         start_long <= start, 
+         end_long >= end) %>% 
+  distinct(id, start, end)
+
+hits <- hits %>% anti_join(covered, by = c("id", "start", "end"))
+
+hits %>% select(id, gram, en_name, type, bloc)
+
+glimpse(hits)
+glimpse(poems)
+
+write_csv(hits, file = "../data/geonames/10poems_hits.csv")
+```
+
+Wrap it in a function to read large table in chunks
+
+```{r}
+find_places <- function(poems_chunk) {
+  
+  tokens <- poems_chunk %>% 
+    select(full_id, text) %>% 
+    unnest_tokens(word, text) %>% 
+    group_by(full_id) %>% 
+    mutate(position = row_number()) %>% 
+    ungroup() %>% 
+    left_join(corpus_lemmas, by = "word") %>% 
+    mutate(lemma = coalesce(lemma, word)) %>% 
+    group_by(full_id) %>% 
+    mutate(next1 = lead(lemma, 1),
+           next2 = lead(lemma, 2), 
+           next3 = lead(lemma, 3)) %>% 
+    ungroup()
+  
+  hits <- bind_rows(
+    tokens %>% mutate(gram = lemma, n_words = 1),
+    tokens %>% filter(!is.na(next1)) %>% 
+      mutate(gram = paste(lemma, next1), n_words = 2),
+    tokens %>% filter(!is.na(next2)) %>% 
+      mutate(gram = paste(lemma, next1, next2), n_words = 3),
+    tokens %>% filter(!is.na(next3)) %>% 
+      mutate(gram = paste(lemma, next1, next2, next3), n_words = 4)
+  ) %>%
+    inner_join(gaz, by = c("gram" = "lemma_key", "n_words")) %>%
+    transmute(full_id, start = position, end = position + n_words - 1, n_words, gram,
+              place_id, en_name, type, iso, bloc, lat, lon)
+  
+  covered <- hits %>%
+    inner_join(hits, by = "full_id", suffix = c("", "_long"), relationship = "many-to-many") %>%
+    filter(n_words_long > n_words, start_long <= start, end_long >= end) %>%
+    distinct(full_id, start, end)
+  
+  hits <- hits %>% anti_join(covered, by = c("full_id", "start", "end"))
+  
+  # add context of 
+  ctx <- hits %>%
+    distinct(full_id, start, end) %>%
+    mutate(lo = start - 4, hi = end + 4) %>%
+    inner_join(tokens %>% select(full_id, position, word),
+               by = join_by(full_id, between(y$position, x$lo, x$hi))) %>%
+    group_by(full_id, start, end) %>%
+    arrange(position, .by_group = TRUE) %>%
+    summarise(
+      found   = paste(word[position >= start & position <= end], collapse = " "),
+      context = paste(if_else(position >= start & position <= end, toupper(word), word),
+                      collapse = " "),
+      .groups = "drop")
+  
+  hits <- hits %>% left_join(ctx, by = c("full_id", "start", "end")) 
+  
+  return(hits)
+  
+}
+```
+
+Run in chunks
+
+```{r}
+chunk_size <- 10000
+
+poems <- poems %>% 
+  mutate(chunk = (row_number() - 1) %/% chunk_size)
+n_chunks <- n_distinct(poems$chunk)
+
+dir.create("../data/geonames/hits", showWarnings = TRUE)
+
+for (ch in 0:(n_chunks - 1)) {
+  out_file <- sprintf("../data/geonames/hits/hits_%03d.csv", ch)
+  if (file.exists(out_file)) next  # already done -> skip
+  
+  message("chunk ", ch + 1, " of ", n_chunks)
+  poems %>%
+    filter(chunk == ch) %>%
+    find_places() %>%
+    write_csv(out_file)
+  gc()  # free memory before the next batch
+}
+```
+
+Store hits
+
+```{r}
+hits <- list.files("../data/geonames/hits", full.names = TRUE) %>% 
+  lapply(read_csv, show_col_types = FALSE) %>% 
+  bind_rows()
+
+hits %>% 
+  sample_n(10)
+
+hits_unique <- hits %>% 
+  select(gram, place_id, en_name) %>% 
+  count(gram, place_id, en_name, sort = T)
+
+nrow(hits)
+nrow(hits_unique)
+
+# write_csv(hits_unique, file = "../data/geonames/hits_check.csv")
+```
+
+Some post-cleaning
+
+```{r}
+glimpse(hits)
+
+hits %>% 
+  select(full_id, gram, context) %>% 
+  sample_n(10)
+```
+
+```{r}
+ctx_drop <- tribble(
+  ~gram,           ~pattern,
+  "пинский",       "дмитрий",
+  "турок",         "кофе|кофей|плит|мед[ьн]|завар|закип|арабик|сварен|раствори",
+  "голландец",     "летуч|призрак|бриг|бермуд",
+  "куба",          "кусаю|воздух в|квадрат|осознанье|валентин|песчан|успокоит|слагаются|прокурен|черном|зиккурат|шр[её]дингер|вирши",
+  "верона",        "шумилов",          # poet Верона Шумилова, 14 of 21
+  "валенсия",      "ал[её]на",         # singer Алёна Валенсия
+  "милан",         "лебедь|алдаров|дочь",
+  "поляк",         "соня",
+  "чех",           "ларис",
+  "варшавский",    "григорий",
+  "луганский",     "полина",
+  "сумский",       "наталья",
+  "черниговский",  "гены|аналог",      
+  "киевский",      "раиса",
+  "кобрин",        "владимир",
+  "констанца",     "менготти|вашей",
+  "лион",          "фейхтвангер",
+  "умань",         "слей",
+  "шведский",      "стол|семь",        # шведский стол, шведская семья
+  "стокгольмский", "синдром",
+  "америка",       "открыл",           # открыть Америку
+  "львов", "господин|тигр|грив|львиц|зверин|сафари|прайд|пасти|рык|скульптур|двулик|логово|созданных|сердца как|голов|добрых|природе|лики|сделать|илона",
+  "буча",  "устро|подним|поднял|затея|пишет|бегу|мятежн|природн|отче|невзгод|услад",
+  "рим",   "трет"
+)
+
+hits <- hits %>%
+  left_join(ctx_drop, by = "gram") %>%
+  filter(is.na(pattern) | !str_detect(context, pattern)) %>%
+  select(-pattern)
+
+# fix изюм (all rasins) and нарву (verb)
+hits <- hits %>% 
+  filter(!(gram == "нарва" & found == "нарву" & !str_detect(context, "\\b(в|под|за) НАРВУ"))) %>% 
+  filter(gram != "изюм")
+```
+
+Remove the texts where placename is in paratext (Prague, 2012)
+
+```{r}
+U <- "[А-ЯЁІЇЄ][А-ЯЁІЇЄ-]+"                     # the hit (uppercase in context)
+D <- "\\d{1,2}[ .]\\d{1,2}[ .]\\d{2,4}(г|р)?"   # a date
+
+dateline <- str_c(
+  "(", D, "|\\b(19|20)\\d\\d ?(г|год|р)?|\\bг|\\bм|\\bр\\.?м) ", U, "( ", U, ")*$",
+  "|^", U, "( ", U, ")* ", D,
+  "|", U, "( ", U, ")* ", D, "\\s*$",
+  "|", D, " ", U, "( ", U, ")*( \\S+)?$"
+)
+
+ctx_paratext <- tribble(
+  ~gram,          ~par_pattern,
+  "душанбе",      "сметанкин",
+  "таджикистан",  "сметанкин",
+  "ялта",         "ганночка",
+  "одесса",       "нехаенко",
+  "рыбница",      "григорская",
+  "ташкент",      "насыров",
+  "гаага",        "абарбанель",
+  "львів",        "доспехах",      # "мотылёк в стальных доспехах, м. Львів"
+  "киев",         "половинко",
+  "харьков",      "половинко",
+  "запорожье",    "качковский",
+  "минск",        "резник"
+)
+
+hits <- hits %>% 
+  left_join(ctx_paratext, by = "gram") %>% 
+  filter(iso %in% c("LV", "EE", "LT", "BALT") |
+           (!str_detect(context, dateline) &
+              (is.na(par_pattern) | !str_detect(context, par_pattern)))) %>% 
+  select(-par_pattern)
+```
+
+```{r}
+# to check
+
+hits <- hits %>% mutate(translation = str_detect(context, "перев\\w* (с|со) [А-ЯЁ]")) 
+```
+
+```{r}
+write_csv(hits, "../data/geonames/hits_full.csv")
+```
+
+### basic stats
+
+basic freqs
+
+```{r}
+hits %>% 
+  count(gram, sort = T)
+```
+
+Attach country name for readability
+
+```{r}
+hits <- hits %>% 
+  left_join(countries %>% select(-bloc), by = "iso") 
+
+hits %>% count(iso, country_en, sort = T)
+```
+
+```{r}
+write_csv(hits, "../data/hits_gazetteer.csv")
+```
+
+```{r}
+top_20 <- hits %>% 
+  count(iso, country_en, sort = T) %>% head(5) %>% pull(country_en)
+
+hits %>% 
+  left_join(poems %>% select(full_id, year), by = "full_id") %>% 
+  filter(country_en %in% top_20 | country_en %in% c("Latvia", "Estonia")) %>% 
+  count(year, country_en) %>% 
+  ggplot(aes(x = as.factor(year), y = n, group = country_en, colour = country_en)) + geom_point() + geom_line() + theme_minimal() + 
+  scale_colour_manual(values = c(met.brewer("Juarez"), 
+                                 met.brewer("Hokusai3")))
+```
