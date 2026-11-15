@@ -1,0 +1,251 @@
+---
+title: "02_masking"
+format: md
+editor: visual
+---
+
+## Masking
+
+Data preparation for the experiment: mask geographical locations found in texts.
+
+```{r}
+library(tidyverse)
+library(stringi)
+library(arrow)
+```
+
+### load corpus 
+
+```{r}
+poems <- readRDS("../data/large/stihiru_lem.rds")
+glimpse(poems)
+```
+
+Load gazetteer-selected texts ("hits")
+
+```{r}
+hits <- read_csv("../data/hits_gazetteer.csv")
+glimpse(hits)
+
+# small fix for Baltics and EU (no country name)
+
+hits <- hits %>% 
+  mutate(country_en = if_else(iso == "BALT", "Baltic states", country_en),
+         country_en = if_else(iso == "EU", "European Union", country_en)) %>% 
+  
+  # also drop Finnish gulf
+  filter(!str_detect(gram, "финский залив"))
+```
+
+Inspect Baltics poems separately
+
+```{r}
+hits_balt <- hits %>% 
+  filter(iso %in% c("EE", "LV", "LT", "BALT"))
+
+hits_balt %>% count(country_en)
+
+hits_balt %>% 
+  count(country_en, type) %>% 
+  ggplot(aes(x = country_en, y = n, group = type, fill = type)) + 
+  geom_col(position = "dodge")
+
+hits_balt %>% 
+  count(gram, country_en, sort = T) %>% 
+  mutate(perc = round((n/nrow(hits_balt)) *100, 2))
+
+# write to inspect
+write_csv(hits_balt %>% select(full_id,
+                               gram, place_id, iso, 
+                               found, context), file = "../data/hits_balt.csv")
+```
+
+### char positions
+
+```{r}
+token_pos <- poems %>% 
+  # select only poems detected by gazetteer
+  filter(full_id %in% hits$full_id) %>% 
+  select(full_id, text) %>% 
+ 
+  # create locations of the found word
+  # stri_locate_all_boundaries creates a list of all words start/end position
+  # like char: [1,] (start) 1 (end) 7, [2,] 9 21 etc
+  mutate(loc = stri_locate_all_boundaries(text, type = "word",
+                                          skip_word_none = TRUE),
+         # here we transform the list to a tibble that sits inside a cell
+         # this tibble contains the same info: position - word No, char st/end
+         loc = map(loc, ~tibble(position = seq_len(nrow(.x)),
+                                char_start = .x[, "start"],
+                                char_end = .x[, "end"]))) %>% 
+  select(-text) %>% 
+  # expand the tibbles so that we obtain a tokenized table
+  # but instead of word tokens there are just 1 2 3 4 positions inside each poem
+  unnest(loc)
+
+# token_pos$loc[1]
+glimpse(token_pos)
+
+# examples of random words from random poems
+token_pos %>% 
+  group_by(full_id) %>% 
+  sample_n(1) %>% 
+  head()
+```
+
+Find the positions in hits table
+
+```{r}
+hits_pos <- hits %>%
+  # attach by full id & position to find the character start of the word
+  # e.g. the hit token is 3rd, its char start = 13
+  left_join(token_pos %>% select(full_id, position, char_start),
+            by = c("full_id", "start" = "position")) %>% 
+  # same for the character number end
+  # e.g. the hit toke is still the 3rd in the same poem, but its char end = 17
+  left_join(token_pos %>% select(full_id, position, char_end),
+            by = c("full_id", "end" = "position")) %>% 
+  # attach full texts
+  left_join(poems %>% select(full_id, text), by = "full_id") %>% 
+  # with str_sub we now extract the particular word according to char position
+  mutate(to_mask = str_sub(text, char_start, char_end)) %>% 
+  select(-text)
+
+
+glimpse(hits_pos)
+
+hits_pos %>% 
+  sample_n(5) %>% 
+  select(full_id, start, char_start, end, char_end, gram, found, to_mask)
+```
+
+Check masking word extraction
+
+```{r}
+hits_pos %>% 
+  filter(is.na(char_start) | is.na(char_end)) # should be 0
+
+hits_pos %>% 
+  filter(n_words == 1, str_to_lower(to_mask) != found) %>% 
+  select(full_id, found, to_mask) # should be 0 too
+
+hits_pos %>% 
+  filter(n_words > 1) %>% 
+  mutate(to_mask = str_replace_all(to_mask, "[[:punct:]]|\\n\\s?", " ")) %>% 
+  filter(str_to_lower(to_mask) != found) %>% 
+  select(full_id, found, to_mask)
+```
+
+### placeholders
+
+Replace locations with neutral terms
+
+```{r}
+unique(hits_pos$type)
+
+# add another column with the masking word according to groups
+hits_pos <- hits_pos %>% 
+  mutate(mask = case_when(
+    type == "city"    ~ "город",
+    type %in% c("country_adj", "city_adj")    ~ "местный",
+    type == "country" ~ "страна",
+    type == "demonym" ~ "человек",
+    type == "water"   ~ "река",
+    type == "pejorative" ~ "чужак",
+    type == "region"  ~ "край",
+    type == "island"  ~ "остров",
+    TRUE              ~ "место"
+  ))
+
+hits_pos %>% 
+  count(mask)
+```
+
+### replacement
+
+```{r}
+# to be safe: drop hits that overlaps in one poem ("Riga gulf" and "Riga") 
+
+df_to_mask <- hits_pos %>% 
+  arrange(full_id, char_start, desc(char_end)) %>% 
+  group_by(full_id) %>% 
+  # lag looks at the previous value in the vector; 
+  # cummax : running maximum for each row
+  filter(char_start > lag(cummax(char_end), default = 0)) %>% 
+  ungroup()
+
+nrow(df_to_mask)
+nrow(hits_pos)
+
+# lag(c(10, 11, 12))
+# for "рижский залив" (10, 22), "рижский" (10, 16), "залив" (18, 22), three rows
+# lag(char_end): 0; 22 (previous row from рижский); 16 (prev row from zaliv)
+# lag(cummax(char_end)) -- just keeps the max: 0; 22; 22
+# when comparing lag(cummax) to char_start: 10 > 0 for рижский залив; 10 > 22 (FALSE, drop); 18 > 22 (FALSE, drop)
+# for non-overlaping words the char_start is always bigger
+```
+
+Replacement
+
+```{r}
+# function to replace in one text
+
+mask_one <- function(text, from, to, mask) {
+  # takes words from the end, to not to shift other positions
+  for (i in order(from, decreasing = TRUE)) {
+    # just takes the from (char_start) and end (char_end) positions
+    # and the mask word from the row
+    str_sub(text, from[i], to[i]) <- mask[i]
+  }
+  text
+}
+```
+
+```{r}
+masked <- df_to_mask %>% 
+  group_by(full_id) %>% 
+  # for each text we create a list, that stores the positions from-to
+  # and a list of masks; n_masked = number of locations masked 
+  summarise(from = list(char_start), to = list(char_end),
+            mask = list(mask), n_masked = n()) %>% 
+  # attach original texts
+  left_join(poems %>% select(full_id, text), by = "full_id") %>% 
+  # pmap_char is a fn to iterate through list and apply mask_one fn
+  mutate(text_masked = pmap_chr(list(text, from, to, mask), mask_one)) %>% 
+  select(full_id, text_masked, n_masked)
+
+# attach to main corpus data: create text_masked (if NA just inserts normal text)
+poems_masked <- poems %>% 
+  left_join(masked, by = "full_id") %>% 
+  # if text_masked is.na, paste regular text
+  mutate(text_masked = coalesce(text_masked, text),
+         n_masked = coalesce(n_masked, 0L))
+```
+
+Manual check of the masked texts
+
+```{r}
+write_csv(poems_masked %>% 
+  filter(n_masked > 0) %>% 
+  sample_n(10) %>% 
+  select(text, text_masked), file = "../data/tmp.csv")
+```
+
+```{r}
+glimpse(poems_masked)
+```
+
+### save
+
+```{r}
+emb_input <- poems_masked %>% 
+  select(full_id, text, text_masked, n_masked)
+
+# checks
+# all must be 0
+emb_input %>% filter(is.na(text) | is.na(text_masked) | str_squish(text) == "") %>% nrow()
+emb_input %>% count(full_id) %>% filter(n > 1) %>% nrow()
+
+# write
+write_parquet(emb_input, "../data/large/emb_input.parquet")
+```
