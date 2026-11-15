@@ -14,11 +14,33 @@ library(stringi)
 library(arrow)
 ```
 
-### load corpus 
+### load corpus
 
 ```{r}
 poems <- readRDS("../data/large/stihiru_lem.rds")
 glimpse(poems)
+```
+
+```{r}
+
+# Possible to change: Exclude non-russian poems
+
+# quick fix: remove poems which are not in Russian / links only
+# just catching by % of special characters, not real lang detection
+lang_flag <- poems %>% 
+  transmute(full_id, 
+            txt = str_to_lower(text),
+            n_cyr = str_count(txt, "[а-яёіїєґўәөүұқңғһҗ]"), # total n of all possible cyrillic letters 
+            n_ukbel = str_count(txt, "[іїєґў]"), # specific Ukrainian and Belarusian letters
+            n_turk = str_count(txt, "[әөүұқңғһҗ]"), # Tatar and Kazah letters
+            n_lat = str_count(txt, "[a-z]"), # Latin
+            
+            not_russian = n_ukbel / pmax(n_cyr, 1) > 0.02 | 
+              n_turk / pmax(n_cyr, 1) > 0.01 | 
+              n_lat > n_cyr) %>% 
+  select(-txt)
+
+lang_flag %>% count(not_russian)
 ```
 
 Load gazetteer-selected texts ("hits")

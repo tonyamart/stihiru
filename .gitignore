@@ -9,3 +9,4 @@ ENV/
 .venv/
 
 data/large/
+data/geonames/hits/
