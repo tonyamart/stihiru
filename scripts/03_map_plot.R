@@ -103,4 +103,4 @@ map_europe + p_baltic_small +
               guides = "collect") & theme(legend.position = "bottom")
 
 
-ggsave("map.png", width = 11, height = 5.5, dpi = 300)
+ggsave("plots/map.png", width = 11, height = 5.5, dpi = 300)

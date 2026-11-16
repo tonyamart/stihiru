@@ -4,7 +4,7 @@ format: md
 editor: visual
 ---
 
-## NER
+## Gazetteer
 
 This script finds geographical entities in the text based on a gazetteer.
 
@@ -13,6 +13,8 @@ library(tidyverse)
 library(tidytext)
 library(jsonlite)
 library(rnaturalearth)
+
+library(MetBrewer)
 
 options(timeout = 600) # timeout for max waiting for a download
 ```
@@ -990,6 +992,8 @@ write_csv(hits, "../data/geonames/hits_full.csv")
 basic freqs
 
 ```{r}
+hits <- read_csv("../data/hits_gazetteer.csv")
+
 hits %>% 
   count(gram, sort = T)
 ```
@@ -1016,6 +1020,14 @@ hits %>%
   filter(country_en %in% top_20 | country_en %in% c("Latvia", "Estonia")) %>% 
   count(year, country_en) %>% 
   ggplot(aes(x = as.factor(year), y = n, group = country_en, colour = country_en)) + geom_point() + geom_line() + theme_minimal() + 
-  scale_colour_manual(values = c(met.brewer("Juarez"), 
-                                 met.brewer("Hokusai3")))
+  scale_colour_manual(values = c(met.brewer("Java")[1:3], 
+                                 met.brewer("Kandinsky")[1],
+                                 met.brewer("Isfahan2")[2:5])) + 
+  labs(colour = "",
+       x = "Number of mentions",
+       y = "Year")
+
+ggsave(filename = "../plots/countries_stats.png", plot = last_plot(),
+       bg = "white", dpi = 300, 
+       width = 7, height = 4)
 ```

@@ -1,0 +1,113 @@
+---
+title: "04_distinctive_words"
+format: html
+editor: visual
+---
+
+## Distinctive words
+
+This notebook simply compares distinctive words in Baltic poems before and after 2022 using log odds
+
+```{r}
+library(tidyverse)
+library(tidylo)
+```
+
+Load data
+
+```{r}
+poems <- readRDS("../data/large/stihiru_lem.rds")
+glimpse(poems)
+```
+
+```{r}
+hits <- read_csv("../data/hits_gazetteer.csv")
+glimpse(hits)
+```
+
+Extract Baltic poems
+
+```{r}
+b_iso <- c("EE", "LV", "LT", "BALT")
+```
+
+Remove non-russian poems
+
+```{r}
+lang_flag <- poems %>% 
+  transmute(full_id, 
+            txt = str_to_lower(text),
+            n_cyr = str_count(txt, "[а-яёіїєґўәөүұқңғһҗ]"), # total n of all possible cyrillic letters 
+            n_ukbel = str_count(txt, "[іїєґў]"), # specific Ukrainian and Belarusian letters
+            n_turk = str_count(txt, "[әөүұқңғһҗ]"), # Tatar and Kazah letters
+            n_lat = str_count(txt, "[a-z]"), # Latin
+            
+            not_russian = n_ukbel / pmax(n_cyr, 1) > 0.02 | 
+              n_turk / pmax(n_cyr, 1) > 0.01 | 
+              n_lat > n_cyr) %>% 
+  select(-txt)
+```
+
+```{r}
+# gets ids for geo poems & a column TRUE if its baltic
+geo_ids <- hits %>% 
+  # remove non-ru texts
+  anti_join(lang_flag %>% filter(not_russian), by = "full_id") %>% 
+  group_by(full_id) %>% 
+  summarise(baltic = any(iso %in% b_iso)) 
+```
+
+```{r}
+count(geo_ids, baltic)
+```
+
+```{r}
+geo_words <- hits %>% 
+  filter(n_words == 1) %>% 
+  distinct(gram) %>% pull()
+
+geo_words %>% head # list of all geographical words found
+```
+
+```{r}
+# tokenise lemmatized texts and remove stop words & all geo words
+# this inner join get tokens only from geo poems!
+tokens <- poems %>% 
+  inner_join(geo_ids, by = "full_id") %>% 
+  select(full_id, year, baltic, text_lemm) %>% 
+  unnest_tokens(word, text_lemm) %>% 
+  mutate(word = str_replace_all(word, "ё", "е")) %>% 
+  distinct(full_id, year, baltic, word) %>% 
+  filter(!word %in% geo_words,
+         !word %in% stopwords::stopwords("ru"),
+         str_length(word) > 2) 
+```
+
+Baltic vs other place poems
+
+```{r}
+baltics_other_loc <- tokens %>% 
+  mutate(group = if_else(baltic, "baltic", "other")) %>% 
+  count(group, word) %>% 
+  group_by(word) %>% 
+  filter(sum(n) >= 5) %>% 
+  ungroup() %>% 
+  bind_log_odds(group, word, n)
+
+baltics_other_loc %>% 
+  group_by(group) %>% 
+  #filter(group == "other") %>% 
+  slice_max(log_odds_weighted, n = 20, with_ties = F)
+```
+
+```{r}
+logodds_period <- tokens %>% 
+  filter(baltic) %>% 
+  mutate(period = if_else(year >= 2022, "2022-2025", "2013-2021")) %>% 
+  count(period, word) %>% 
+  group_by(word) %>% filter(sum(n) >= 3) %>% ungroup() %>% 
+  bind_log_odds(period, word, n)
+
+logodds_period %>% group_by(period) %>% 
+  slice_max(log_odds_weighted, n = 20, with_ties = F) %>% print(n = 50)
+```
