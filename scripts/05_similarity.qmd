@@ -1,0 +1,353 @@
+---
+title: "05_neighbours"
+format: html
+editor: visual
+---
+
+# Similarity
+
+This notebook takes vectors of Baltic poems obtained from the model and look for its nearest neighbors: 1) among all poems, 2) among poems with other geographical mentions
+
+```{r}
+library(tidyverse)
+library(arrow)
+```
+
+Load data
+
+```{r}
+poems <- readRDS("../data/large/stihiru_lem.rds")
+glimpse(poems)
+```
+
+```{r}
+hits <- read_csv("../data/hits_gazetteer.csv") %>% 
+  filter(gram != "финский залив") # quick fix: i removed these from emb
+glimpse(hits)
+```
+
+Filter non-russian poems
+
+```{r}
+lang_flag <- poems %>% 
+  transmute(full_id, 
+            txt = str_to_lower(text),
+            n_cyr = str_count(txt, "[а-яёіїєґўәөүұқңғһҗ]"), # total n of all possible cyrillic letters 
+            n_ukbel = str_count(txt, "[іїєґў]"), # specific Ukrainian and Belarusian letters
+            n_turk = str_count(txt, "[әөүұқңғһҗ]"), # Tatar and Kazah letters
+            n_lat = str_count(txt, "[a-z]"), # Latin
+            
+            not_russian = n_ukbel / pmax(n_cyr, 1) > 0.02 | 
+              n_turk / pmax(n_cyr, 1) > 0.01 | 
+              n_lat > n_cyr) %>% 
+  select(-txt)
+
+head(lang_flag)
+```
+
+## country groups
+
+Add country grouping
+
+```{r}
+baltic_iso <- c("LV", "EE", "LT", "BALT")
+soviet_rep <- c("BY", "MD", "GE", "AM", "AZ", "KZ", "UZ", "TM", "TJ", "KG")
+
+hit_groups <- hits %>% 
+  # remove non-russian texts
+  anti_join(lang_flag %>% filter(not_russian), by = "full_id") %>% 
+  
+  # NB: translations are alre removed
+  filter(!translation) %>% 
+  
+  mutate(group = case_when(
+    iso %in% baltic_iso ~ "baltic",
+    iso == "UA"         ~ "ukraine",
+    iso == "SU"         ~ "ussr",
+    iso %in% soviet_rep ~ "soviet_rep",
+    bloc == "east"      ~ "socialist",   # Warsaw Pact, Balkans, Cuba, Mongolia
+    bloc == "west"      ~ "west"
+  ))
+
+sample_n(hit_groups, 5) %>% select(gram, found, group)
+
+hit_groups %>% 
+  semi_join(poem_groups %>% filter(group == "mixed"), 
+            by = "full_id") %>% 
+  distinct(full_id, group) %>% 
+  group_by(full_id) %>% 
+  summarise(combo = paste(sort (group), collapse = " + ")) %>%
+  count(combo, sort = TRUE)
+```
+
+```{r}
+# assign groups labels to poems
+poem_groups <- hit_groups %>% 
+  group_by(full_id) %>% 
+  # each poem can have multiple hits -> multiple groups
+  # assign mixed if more than one group is inside the poem
+  summarise(baltic = any(group == "baltic"),
+            n_groups = n_distinct(group),
+            group = ifelse(n_groups == 1, first(group), "mixed")) %>% 
+  mutate(group = if_else(baltic, "baltic", group)) %>% 
+  left_join(poems %>% select(full_id, year, author), by = "full_id") %>% 
+  # add periods before and after 2022
+  mutate(period = if_else(year >= 2022, "2022-2025", "2013-2021"))
+
+poem_groups %>% 
+  sample_n(5) %>% glimpse
+```
+
+```{r}
+# number of poem per group
+count(poem_groups, group)
+```
+
+```{r}
+# number of baltic poems per period
+count(poem_groups %>% filter(group == "baltic"), period)
+```
+
+```{r}
+poem_groups %>% count(author, sort = T) %>% head
+```
+
+## load vectors
+
+```{r}
+# these are ids of ONLY the geopoems!
+ids <- poem_groups$full_id # ids of 4052 poems where geo locs were found
+
+head(ids)
+length(ids)
+
+# vector of non-ru texts, as they were kept among emb
+skip <- lang_flag %>% 
+  filter(not_russian) %>% 
+  pull(full_id)
+
+length(skip)
+```
+
+Load the vectors for all 95k poems
+
+```{r}
+# this is a large thing
+tab <- open_dataset("../data/large/emb_orig.parquet") %>% 
+  filter(!full_id %in% skip) %>% 
+  collect()
+
+emb_all <- as.matrix(tab %>% select(-full_id))
+# attach rownames back
+rownames(emb_all) <- tab$full_id
+
+# cln memory
+rm(tab)
+gc()
+```
+
+Load masked embeddings
+
+```{r}
+# function to open parquet data, select only Baltic/geo poems 
+# and output matrix
+
+load_emb <- function(file) {
+  tab <- open_dataset(file) %>% 
+    filter(full_id %in% ids) %>% collect()
+  m <- as.matrix(tab %>% select(-full_id))
+  rownames(m) <- tab$full_id # attach ids back
+  m
+}
+```
+
+```{r}
+emb_masked <- load_emb("../data/large/emb_masked_changed.parquet")
+```
+
+```{r}
+# find the ids which were masked (they are present in emb_masked)
+common_all <- intersect(rownames(emb_all), rownames(emb_masked))
+length(common_all)
+
+# replace normal vectors with masked vectors
+# it works bcs both matries have rownames, just replace by row name present in emb_masked
+emb_all[common_all, ] <- emb_masked[common_all,]
+
+dim(emb_all)
+```
+
+Create a metadata table for all poems: geo poems get groups, rest stay as "no_place"
+
+```{r}
+meta <- tibble(full_id = rownames(emb_all)) %>% 
+  # attach just regular data about year and authors for all poems
+  left_join(poems %>% select(full_id, author, year), by = "full_id") %>% 
+  # attach groups for poems with geo loc
+  left_join(poem_groups %>% select(full_id, group), by = "full_id") %>% 
+  # name "no_place" the not-geo poems
+  mutate(group = replace_na(group, "no_place"))
+
+meta %>% count(group)
+```
+
+## neighbours: all
+
+```{r}
+# location of baltic poems
+baltic_rows <- which(meta$group == "baltic")
+
+head(baltic_rows)
+length(baltic_rows)
+```
+
+Calculate similarity
+
+```{r}
+# tcrossprod: dot product (multiplication of each two vectors number by numer, add everying  up)
+# output: cosine similarity bcs the vectors was normalized in Colab
+# (normalize_embeddings = True -> every vector length scaled to 1)
+# so if sim=1 -- near identical texts
+sim_all <- tcrossprod(emb_all[baltic_rows, ], emb_all)
+
+# drop (=-inf) the poem itself & poems by the same author from the similarity
+sim_all[outer(meta$author[baltic_rows], meta$author, "==")] <- -Inf
+```
+
+select 10 nearest neighbors
+
+```{r}
+k <- 10
+
+# for each row
+nb_all <- map_dfr(seq_along(baltic_rows), function(i) {
+  # reorder from top similarity, slice top 10, return positions of these 10
+  top <- order(sim_all[i, ], decreasing = TRUE)[1:k]
+  # create a tibble from these top-10
+  # take the poem full_id from current row itself
+  tibble(full_id = meta$full_id[baltic_rows[i]], 
+         rank = 1:k, # save rank
+         # neighbour data: id, similarity score, group label
+         nb_id = meta$full_id[top], sim = sim_all[i, top],
+         nb_group = meta$group[top])
+}) %>% 
+  left_join(poem_groups %>% select(full_id, period), by = "full_id")
+
+glimpse(nb_all)
+```
+
+Summary
+
+```{r}
+pool_all <- meta %>% 
+  count(group, name = "n_pool") %>% 
+  mutate(pool_share = n_pool / sum(n_pool)) %>% 
+  rename(nb_group = group)
+
+pool_all # just calculate the share of each group in current corpus
+# 95.7% are without geo label
+```
+
+```{r}
+neigh_ratio100 <- nb_all %>% 
+  # calculate to which groups 10 nearest neighbours belong
+  count(nb_group) %>% 
+  # % of neighbour belonging to which group
+  mutate(nb_share = n / sum(n)) %>% 
+  # join normal shares existing in the corpus
+  left_join(pool_all, by = "nb_group") %>% 
+  # how % of groups we got for Baltics is different from common baseline
+  mutate(ratio = nb_share / pool_share) %>% 
+  arrange(desc(ratio))
+
+neigh_ratio100
+
+write_csv(neigh_ratio100, file = "../data/tmp/neigh_ratio100.csv")
+```
+
+Show the neighbours
+
+```{r}
+show_nb <- function(id) {
+  # show text
+  cat("BALTIC POEM:\n",
+      str_sub(poems$text[poems$full_id == id], 1, 400), "\n\n")
+  
+  # show a chunk of a neighbour
+  nb_all %>% 
+    filter(full_id == id) %>% 
+    left_join(poems %>% select(nb_id = full_id, text), 
+              by = "nb_id") %>% 
+    mutate(text = str_sub(str_squish(text), 1, 150)) %>% 
+    select(rank, sim, nb_group, text) %>% 
+    print(width = Inf)
+}
+
+show_nb(sample(meta$full_id[baltic_rows], 1))
+```
+
+Get rid of "mixed" group:
+
+```{r}
+poem_mentions <- hit_groups %>% 
+  distinct(full_id, group) %>% 
+  semi_join(meta, by = "full_id")
+
+head(poem_mentions) # every mention is stored now
+
+pool_m <- poem_mentions %>% 
+  count(group, name = "n_pool") %>% 
+  mutate(pool_share = n_pool/ nrow(meta)) %>% 
+  rename(nb_group = group)
+
+pool_m
+```
+
+```{r}
+neigh_mentions <- nb_all %>% 
+  inner_join(poem_mentions %>% 
+                rename(nb_id = full_id,
+                       nb_mention = group),
+              by = "nb_id", relationship = "many-to-many") %>% 
+  # rewrite groups to per poem mentions
+  count(nb_mention) %>% 
+  rename(nb_group = nb_mention) %>% 
+  # calculate % of all mentions
+  mutate(nb_share = n / nrow(nb_all)) %>% 
+  # add expected mentions
+  left_join(pool_m %>% rename, by = "nb_group") %>% 
+  mutate(ratio = nb_share / pool_share) %>% 
+  arrange(desc(ratio))
+
+neigh_mentions
+
+# share of neighbours with no place at all, vs. the corpus
+c(neighbours = mean(nb_all$nb_group == "no_place"),
+  corpus     = mean(meta$group == "no_place"))
+
+write_csv(neigh_mentions, "../data/tmp/neigh_mentions.csv")
+```
+
+Per period
+
+```{r}
+neigh_period <- nb_all %>% 
+  inner_join(poem_mentions %>% 
+               rename(nb_id = full_id, 
+                      nb_mention = group),
+             by = "nb_id", 
+             relationship = "many-to-many") %>% 
+  count(period, nb_group = nb_mention) %>% 
+  left_join(nb_all %>% count(period, name = "n_nb"), 
+            by = "period") %>% 
+  mutate(nb_share = n / n_nb) %>% 
+  left_join(pool_m, by = "nb_group") %>% 
+  mutate(ratio = nb_share / pool_share) %>% 
+  select(period, nb_group, n, ratio) %>% 
+  pivot_wider(names_from = period, values_from = c(n, ratio)) %>% 
+  arrange(desc(`ratio_2022-2025`))
+
+neigh_period
+
+write_csv(neigh_period, file = "../data/tmp/neigh_period.csv")
+```

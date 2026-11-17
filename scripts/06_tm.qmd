@@ -1,0 +1,262 @@
+---
+title: "06_bertopic"
+format: html
+editor: visual
+---
+
+## Topic modeling
+
+Using BERTopic to see in which clusters Baltic poems are
+
+```{r}
+library(tidyverse)
+library(tidytext)
+library(uwot)
+
+library(ggrepel)
+
+set.seed(75)
+```
+
+```{r}
+# the needed variables: emb_all, meta -- look 05_similarity
+```
+
+### umap
+
+Reduce vector of 1024 to 5 dimensions
+
+```{r}
+um5 <- umap(emb_all,
+            n_components = 5,
+            n_neighbors = 15, 
+            min_dist = 0, 
+            metric = "cosine", 
+            pca = 50, 
+            n_threads = 4, 
+            verbose = TRUE)
+
+rownames(um5) <- rownames(emb_all)
+saveRDS(um5, "../data/large/umap5.rds")
+```
+
+### prep words
+
+```{r}
+meta <- meta %>% 
+  mutate(period = if_else(year >= 2022, "2022-2025", "2013-2021"))
+
+geo_words <- hits %>% filter(n_words == 1) %>% distinct(gram) %>% pull(gram)
+
+# all lemmas
+tokens <- poems %>% 
+  select(full_id, text_lemm) %>% 
+  semi_join(meta, by = "full_id") %>% 
+  unnest_tokens(word, text_lemm) %>% 
+  mutate(word = str_replace_all(word, "ё", "е")) %>% 
+  filter(!word %in% stopwords::stopwords("ru"),
+         !word %in% geo_words,
+         str_length(word) > 2)
+
+doc_words <- distinct(tokens, full_id, word)
+n_docs <- nrow(meta)
+```
+
+### fn: labels & coherence
+
+```{r}
+# top words per topic (BERTopic's class-based TF-IDF)
+label_topics <- function(topic_vec, n_top = 10) {
+  tw <- tokens %>% 
+    inner_join(tibble(full_id = meta$full_id, topic = topic_vec), by = "full_id") %>% 
+    count(topic, word)
+  A <- sum(tw$n) / n_distinct(tw$topic)
+  tw %>% 
+    group_by(topic) %>% mutate(tf = n / sum(n)) %>% 
+    group_by(word)  %>% mutate(f = sum(n)) %>% 
+    ungroup() %>% 
+    mutate(score = tf * log(1 + A / f)) %>% 
+    group_by(topic) %>% 
+    slice_max(score, n = n_top, with_ties = FALSE) %>% 
+    ungroup() %>% 
+    select(topic, word, score)
+}
+```
+
+```{r}
+# coherence (NPMI): do a topic's top words occur together in the same poems
+topic_coherence <- function(top) {
+  m  <- doc_words %>% filter(word %in% unique(top$word)) %>% 
+    mutate(v = 1) %>% cast_sparse(full_id, word, v)
+  co <- as.matrix(Matrix::crossprod(m))   # poems containing both words
+  p  <- diag(co) / n_docs                 # share of poems containing each word
+  top %>% group_by(topic) %>% 
+    summarise(npmi = {
+      pr  <- combn(word, 2)
+      pij <- co[cbind(pr[1, ], pr[2, ])] / n_docs
+      val <- log(pij / (p[pr[1, ]] * p[pr[2, ]])) / -log(pij)
+      mean(if_else(pij > 0, val, -1))
+    })
+}
+```
+
+### cluster & label
+
+Group the poems with kmeans
+
+```{r}
+km <- kmeans(um5, centers = 20, nstart = 5, iter.max = 100,
+             algorithm = "MacQueen")
+
+meta$topic <- km$cluster
+count(meta, topic, sort = TRUE) %>% print(n = 20)
+```
+
+```{r}
+# topic_words <- poems %>% 
+#   select(full_id, text_lemm) %>% 
+#   inner_join(meta %>% select(full_id, topic), by = "full_id") %>% 
+#   unnest_tokens(word, text_lemm) %>% 
+#   mutate(word = str_replace_all(word, "ё", "е")) %>% 
+#   filter(!word %in% stopwords::stopwords("ru"),
+#          !word %in% geo_words,
+#          str_length(word) > 2) %>% 
+#   count(topic, word)
+```
+
+Calculate bert tf/idf for topic labels
+
+```{r}
+A <- sum(topic_words$n) / n_distinct(topic_words$topic)
+
+topic_labels <- topic_words %>% 
+  group_by(topic) %>% mutate(tf = n / sum(n)) %>% # tf : topic freq
+  group_by(word)  %>% mutate(f = sum(n)) %>% # freq in the corpus
+  ungroup() %>% 
+  mutate(score = tf * log(1 + A / f)) %>% # score as grade
+  group_by(topic) %>% 
+  slice_max(score, n = 10) %>% 
+  summarise(top_words = paste(word, collapse = ", "))
+
+topic_labels %>% print(n = 60)
+```
+
+### find baltic poems
+
+```{r}
+topic_tab <- meta %>% 
+  mutate(set = case_when(group == "baltic" ~ "baltic",
+                         group == "no_place" ~ "no_place",
+                         TRUE ~ "other place")) %>% 
+  count(set, topic) %>% 
+  group_by(set) %>% 
+  mutate(share = n / sum(n)) %>% 
+  ungroup() %>% 
+  pivot_wider(names_from = set,
+              values_from = c(n, share)) %>% 
+  mutate(ratio_vs_place = share_baltic / `share_other place`) %>% 
+  left_join(topic_labels, by = "topic") %>% 
+  arrange(desc(n_baltic))
+
+topic_tab %>% 
+  select(topic, n_baltic, share_baltic, `share_other place`, ratio_vs_place, top_words) %>% 
+  print(n = 20, width = Inf)
+```
+
+```{r}
+top_words <- label_topics(meta$topic)
+topic_labels <- top_words %>% group_by(topic) %>% 
+  summarise(top_words = paste(word, collapse = ", "))
+
+topic_quality <- topic_coherence(top_words)
+
+meta %>% count(topic, name = "n_poems") %>% 
+  left_join(topic_quality, by = "topic") %>% 
+  left_join(topic_labels, by = "topic") %>% 
+  arrange(desc(n_poems)) %>% print(n = 60, width = Inf)
+
+c(mean_npmi = mean(topic_quality$npmi),
+  diversity = n_distinct(top_words$word) / nrow(top_words))
+```
+
+```{r}
+meta %>% filter(topic == 10) %>% slice_sample(n = 10) %>% 
+  left_join(poems %>% select(full_id, text), by = "full_id") %>% 
+  pull(text) %>% str_sub(1, 150)
+```
+
+### test different k
+
+```{r}
+extra_stop <- c("быть", "этот", "это", "весь", "мочь", "свой", "который",
+                "такой", "сам", "наш", "ваш", "твой", "мой", "очень", 
+                "лишь", "становиться", "давать")
+
+tokens <- poems %>% 
+  select(full_id, text_lemm) %>% 
+  semi_join(meta, by = "full_id") %>% 
+  unnest_tokens(word, text_lemm) %>% 
+  mutate(word = str_replace_all(word, "ё", "е")) %>% 
+  filter(!word %in% stopwords::stopwords("ru"),
+         !word %in% geo_words,
+         !word %in% extra_stop,
+         str_length(word) > 2)
+```
+
+```{r}
+compare_k <- function(k) {
+  set.seed(75)
+  km <- kmeans(um5, centers = k, nstart = 3, iter.max = 300, 
+               algorithm = "MacQueen")
+  top <- label_topics(km$cluster)
+  tibble(k = k,
+         mean_npmi = mean(topic_coherence(top)$npmi),
+         diversity = n_distinct(top$word) / nrow(top),
+         within_ss = km$tot.withinss)
+}
+
+k_tab <- map_dfr(c(10, 15, 20, 25, 30, 40, 50, 60), compare_k)
+k_tab
+
+ggplot(k_tab, aes(k, within_ss)) + geom_line() + geom_point()
+```
+
+### plot
+
+```{r}
+set.seed(75)
+um2 <- umap(emb_all, n_components = 2, n_neighbors = 15, min_dist = 0.1,
+            metric = "cosine", pca = 50, n_threads = 4, verbose = TRUE)
+saveRDS(um2, "../data/large/umap2.rds")
+
+plot_df <- meta %>% mutate(x = um2[, 1], y = um2[, 2])
+
+centres <- plot_df %>% 
+  semi_join(plot_df %>% filter(group == "baltic"), by = "topic") %>%  # topics with Baltic poems
+  group_by(topic) %>% summarise(x = median(x), y = median(y)) %>% 
+  left_join(topic_labels, by = "topic") %>% 
+  mutate(label = str_extract(top_words, "^[^,]+, [^,]+, [^,]+"))
+
+ggplot(plot_df, aes(x, y)) +
+  # all poems, coloured by topic
+  geom_point(aes(colour = factor(topic)), size = 0.15, alpha = 0.25,
+             show.legend = FALSE) +
+  
+  # topic labels
+  geom_text_repel(data = centres, aes(label = label),
+                  size = 4, fontface = "bold", max.overlaps = Inf,
+                  bg.color = "white", bg.r = 0.15, segment.size = 0.2) +
+  
+  # Baltic poems: black, white edge, shape = period
+  geom_point(data = plot_df %>% filter(group == "baltic"),
+             aes(shape = period), fill = "black", colour = "white",
+             size = 3, stroke = 0.5) +
+  
+  scale_shape_manual(values = c("2013-2021" = 21, "2022-2025" = 24),
+                     name = "Baltic poems") +
+  guides(shape = guide_legend(override.aes = list(size = 4))) +
+  theme_void() +
+  theme(legend.position = "bottom",
+        legend.text = element_text(size = 12),
+        legend.title = element_text(size = 12))
+```
