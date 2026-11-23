@@ -13,6 +13,7 @@ library(tidyverse)
 library(tidytext)
 library(jsonlite)
 library(rnaturalearth)
+library(stringi)
 
 library(MetBrewer)
 
@@ -1037,4 +1038,133 @@ hits %>%
 ggsave(filename = "../plots/countries_stats.png", plot = last_plot(),
        bg = "white", dpi = 300, 
        width = 7, height = 4)
+```
+
+### Baltic hits
+
+Output Baltic-related poems for close reading
+
+```{r}
+hits_balt <- hits %>% 
+  filter(iso %in% c("EE", "LV", "LT", "BALT")) %>% 
+  # join with full texts
+  left_join(poems %>% select(full_id, year, month, day, id, text), 
+            by = "full_id") %>% 
+  # add direct link
+  mutate(url = sprintf("https://stihi.ru/%d/%02d/%02d/%d", year, month, day, id))
+  
+  
+
+# add larger context: start from creating character positions for every word
+token_positions <- hits_balt %>% 
+  distinct(full_id, text) %>% 
+  # to return for each poem the character start and end boundaries: Riga 7 10
+  mutate(loc = stri_locate_all_boundaries(text, 
+                                          type = "word", 
+                                          skip_word_none = TRUE), # creates list of matrices
+         # map(list, fn) takes each element of the list and transforms to tibble 
+         # as in for loop
+         # ~ is a small fn, .x -- current element, it's same as
+         # function(m) tibble(position = seq_len(nrow(m)), char_start = m[, "start"] ...)
+         loc = map(loc, ~tibble(position = seq_len(nrow(.x)), # number of words per poem
+                                # original matrix indexing
+                                char_start = .x[, "start"],
+                                char_end = .x[, "end"]))) %>% 
+  select(-text) %>% 
+  unnest(loc)
+   
+
+# extract context based on char position
+hits_balt <- hits_balt %>% 
+  left_join(token_positions %>% select(full_id, position, char_start),
+            # attach char position based on word position (start in hits)
+            by = c("full_id", "start" = "position")) %>% 
+  # same logic for the char location of the end of the word
+  left_join(token_positions %>% select(full_id, position, char_end), 
+            by = c("full_id", "end" = "position")) %>% 
+  # extract context by concatenating several strings around found word
+  mutate(context_long = str_c(
+    # str_sub() extracts text based on char position
+    # pmax used to select 1 when the found word is in the beginning of the poem
+    str_sub(text, pmax(1, char_start - 200), char_start - 1), # extract 140 char before
+    # extract the found word in upper case
+    str_to_upper(str_sub(text, char_start, char_end)), 
+    # extract 140 after found word
+    str_sub(text, char_end + 1, char_end + 200)) #,
+    #context_long = str_replace_all(context_long, "\\s*\\n\\s*", " / ")
+  ) %>% 
+  select(url, full_id, translation, gram, found, en_name, type, iso, context_long)
+
+hits_balt$context_long[90]
+
+hits_balt %>% 
+  filter(is.na(context_long))
+
+write_csv(hits_balt, "../data/hits_balt.csv")
+```
+
+Random 100 hits
+
+```{r}
+hits_rand <- hits %>% 
+  filter(iso %in% c("UA", "US", "FR", "DE", "PL", 
+                    "SU", "IT", "KZ", "GE", "CZ")) %>% 
+  group_by(iso) %>% 
+  sample_n(10) %>% 
+  ungroup() %>% 
+  
+  # join with full texts
+  left_join(poems %>% select(full_id, year, month, day, id, text), 
+            by = "full_id") %>% 
+  # add direct link
+  mutate(url = sprintf("https://stihi.ru/%d/%02d/%02d/%d", year, month, day, id))
+
+
+
+# add larger context: start from creating character positions for every word
+token_positions <- hits_rand %>% 
+  distinct(full_id, text) %>% 
+  # to return for each poem the character start and end boundaries: Riga 7 10
+  mutate(loc = stri_locate_all_boundaries(text, 
+                                          type = "word", 
+                                          skip_word_none = TRUE), # creates list of matrices
+         # map(list, fn) takes each element of the list and transforms to tibble 
+         # as in for loop
+         # ~ is a small fn, .x -- current element, it's same as
+         # function(m) tibble(position = seq_len(nrow(m)), char_start = m[, "start"] ...)
+         loc = map(loc, ~tibble(position = seq_len(nrow(.x)), # number of words per poem
+                                # original matrix indexing
+                                char_start = .x[, "start"],
+                                char_end = .x[, "end"]))) %>% 
+  select(-text) %>% 
+  unnest(loc)
+
+
+# extract context based on char position
+hits_rand <- hits_rand %>% 
+  left_join(token_positions %>% select(full_id, position, char_start),
+            # attach char position based on word position (start in hits)
+            by = c("full_id", "start" = "position")) %>% 
+  # same logic for the char location of the end of the word
+  left_join(token_positions %>% select(full_id, position, char_end), 
+            by = c("full_id", "end" = "position")) %>% 
+  # extract context by concatenating several strings around found word
+  mutate(context_long = str_c(
+    # str_sub() extracts text based on char position
+    # pmax used to select 1 when the found word is in the beginning of the poem
+    str_sub(text, pmax(1, char_start - 100), char_start - 1), # extract 140 char before
+    # extract the found word in upper case
+    str_to_upper(str_sub(text, char_start, char_end)), 
+    # extract 140 after found word
+    str_sub(text, char_end + 1, char_end + 100)) #,
+    #context_long = str_replace_all(context_long, "\\s*\\n\\s*", " / ")
+  ) %>% 
+  select(url, full_id, translation, gram, found, en_name, type, iso, context_long)
+
+hits_rand$context_long[90]
+
+hits_rand %>% 
+  filter(is.na(context_long))
+
+write_csv(hits_rand, "../data/hits100_rand.csv")
 ```
