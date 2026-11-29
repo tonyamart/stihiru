@@ -21,7 +21,7 @@ poems <- readRDS("../data/large/stihiru_lem.rds")
 glimpse(poems)
 ```
 
-```{r}
+```{r, eval=FALSE}
 
 # Possible to change: Exclude non-russian poems
 
@@ -77,9 +77,9 @@ hits_balt %>%
   mutate(perc = round((n/nrow(hits_balt)) *100, 2))
 
 # write to inspect
-write_csv(hits_balt %>% select(full_id,
-                               gram, place_id, iso, 
-                               found, context), file = "../data/hits_balt.csv")
+# write_csv(hits_balt %>% select(full_id,
+#                                gram, place_id, iso, 
+#                                found, context), file = "../data/hits_balt.csv")
 ```
 
 ### char positions
@@ -270,4 +270,27 @@ emb_input %>% count(full_id) %>% filter(n > 1) %>% nrow()
 
 # write
 write_parquet(emb_input, "../data/large/emb_input.parquet")
+```
+
+## delete masked
+
+Instead of masks (replacements) just remove geographical locations completely
+
+```{r}
+# nb: these are only the text with geo locations! 
+
+masked_del <- df_to_mask %>% 
+  mutate(mask = "") %>%  # empty replacement
+  group_by(full_id) %>% 
+  summarise(from = list(char_start), 
+            to = list(char_end), 
+            mask = list(mask),
+            n_masked = n()) %>% 
+  left_join(poems %>% select(full_id, text), by = "full_id") %>% 
+  mutate(text_deleted = pmap_chr(list(text, from, to, mask), mask_one),
+         # remove double spaces
+         text_deleted = str_replace_all(text_deleted, "[ \\t]{2,}", " ")) %>% 
+  select(full_id, text_deleted, n_masked)
+
+write_parquet(masked_del, "../data/large/emb_intput_deleted.parquet")
 ```

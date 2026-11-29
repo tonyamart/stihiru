@@ -1,0 +1,130 @@
+---
+title: "tests"
+format: html
+editor: visual
+---
+
+# Tests
+
+Set of tests to say if results are stable & non-random
+
+## load data
+
+```{r}
+library(tidyverse)
+library(arrow)
+```
+
+```{r}
+poems <- readRDS("../data/large/stihiru_lem.rds")
+hits <- read_csv("../data/hits_gazetteer.csv")
+```
+
+Remove non-ru texts
+
+```{r}
+lang_flag <- poems %>% 
+  transmute(full_id, 
+            txt = str_to_lower(text),
+            n_cyr = str_count(txt, "[а-яёіїєґўәөүұқңғһҗ]"), # total n of all possible cyrillic letters 
+            n_ukbel = str_count(txt, "[іїєґў]"), # specific Ukrainian and Belarusian letters
+            n_turk = str_count(txt, "[әөүұқңғһҗ]"), # Tatar and Kazah letters
+            n_lat = str_count(txt, "[a-z]"), # Latin
+            
+            not_russian = n_ukbel / pmax(n_cyr, 1) > 0.02 | 
+              n_turk / pmax(n_cyr, 1) > 0.01 | 
+              n_lat > n_cyr) %>% 
+  select(-txt)
+
+head(lang_flag)
+non_ru <- lang_flag %>% filter(not_russian == TRUE) %>% pull(full_id)
+
+# remove from main dfs
+hits <- hits %>% filter(!full_id %in% non_ru)
+poems <- poems %>% filter(!full_id %in% non_ru)
+
+rm(lang_flag)
+```
+
+## deleted masks
+
+See how different are the vectors if embed the texts without masked geo terms (deleted completely) are less clustered than those with masks.
+
+Create the same groups as in analysis
+
+```{r}
+# hit groups:
+# assign each hit a group
+
+baltic_iso <- c("LV", "EE", "LT", "BALT")
+soviet_rep <- c("BY", "MD", "GE", "AM", "AZ", "KZ", "UZ", "TM", "TJ", "KG")
+
+hit_groups <- hits %>% 
+  # remove non-russian texts
+  anti_join(lang_flag %>% filter(not_russian), by = "full_id") %>% 
+  
+  # NB: translations are alre removed
+  filter(!translation) %>% 
+  
+  mutate(group = case_when(
+    iso %in% baltic_iso ~ "baltic",
+    iso == "UA"         ~ "ukraine",
+    iso == "SU"         ~ "ussr",
+    iso %in% soviet_rep ~ "soviet_rep",
+    bloc == "east"      ~ "socialist",   # Warsaw Pact, Balkans, Cuba, Mongolia
+    bloc == "west"      ~ "west"
+  ))
+
+sample_n(hit_groups, 5) %>% select(gram, found, group)
+
+### assign each poem a group (multiple countries -> mixed)
+# attach to poems data
+poem_groups <- hit_groups %>% 
+  group_by(full_id) %>% 
+  # each poem can have multiple hits -> multiple groups
+  # assign mixed if more than one group is inside the poem
+  summarise(baltic = any(group == "baltic"),
+            n_groups = n_distinct(group),
+            group = ifelse(n_groups == 1, first(group), "mixed")) %>% 
+  mutate(group = if_else(baltic, "baltic", group)) %>% 
+  left_join(poems %>% select(full_id, year, author), by = "full_id") %>% 
+  # add periods before and after 2022
+  mutate(period = if_else(year >= 2022, "2022-2025", "2013-2021"))
+
+poem_groups %>% 
+  sample_n(5) %>% glimpse
+```
+
+```{r}
+# ids for poems with geographical label
+geo_ids <- unique(hits$full_id)
+```
+
+Load embeddings
+
+```{r}
+# the whole 95k poems embeddings
+
+emb <- open_dataset("../data/large/emb_orig.parquet") %>% 
+  filter(!full_id %in% non_ru) %>% 
+  collect()
+
+# turn to matrix and reattach 
+emb_all <- as.matrix(emb %>% select(-full_id))
+rownames(emb_all) <- emb$full_id
+
+rm(emb)
+gc()
+```
+
+Create metadata table for embeddings
+
+```{r}
+meta <- tibble(full_id = rownames(emb_all)) %>% 
+  left_join(poems %>% select(full_id, author, year), by = "full_id") %>% 
+  # attach groups
+  left_join(poem_groups %>% select(full_id, group), by = "full_id") %>% 
+  mutate(group = replace_na(group, "no_place"))
+
+meta %>% count(group)
+```

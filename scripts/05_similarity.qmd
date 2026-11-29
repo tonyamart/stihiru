@@ -45,7 +45,7 @@ lang_flag <- poems %>%
 head(lang_flag)
 ```
 
-## country groups
+## west-east groups
 
 Add country grouping
 
@@ -70,14 +70,6 @@ hit_groups <- hits %>%
   ))
 
 sample_n(hit_groups, 5) %>% select(gram, found, group)
-
-hit_groups %>% 
-  semi_join(poem_groups %>% filter(group == "mixed"), 
-            by = "full_id") %>% 
-  distinct(full_id, group) %>% 
-  group_by(full_id) %>% 
-  summarise(combo = paste(sort (group), collapse = " + ")) %>%
-  count(combo, sort = TRUE)
 ```
 
 ```{r}
@@ -98,6 +90,28 @@ poem_groups %>%
   sample_n(5) %>% glimpse
 ```
 
+Number of poems with multiple geographical locations from different groups:
+
+```{r}
+x <- poem_groups %>% 
+  filter(group == "mixed") %>% 
+  count() %>% pull(n)
+
+round((x/nrow(poem_groups)) *100, 2) # 11.07% texts mention multiple groups
+
+rm(x)
+```
+
+```{r}
+hit_groups %>% 
+  semi_join(poem_groups %>% filter(group == "mixed"), 
+            by = "full_id") %>% 
+  distinct(full_id, group) %>% 
+  group_by(full_id) %>% 
+  summarise(combo = paste(sort (group), collapse = " + ")) %>%
+  count(combo, sort = TRUE)
+```
+
 ```{r}
 # number of poem per group
 count(poem_groups, group)
@@ -109,7 +123,8 @@ count(poem_groups %>% filter(group == "baltic"), period)
 ```
 
 ```{r}
-poem_groups %>% count(author, sort = T) %>% head
+# check if any author is overrespresented
+poem_groups %>% count(author, sort = T) %>% head(10)
 ```
 
 ## load vectors
@@ -168,7 +183,7 @@ emb_masked <- load_emb("../data/large/emb_masked_changed.parquet")
 ```{r}
 # find the ids which were masked (they are present in emb_masked)
 common_all <- intersect(rownames(emb_all), rownames(emb_masked))
-length(common_all)
+length(common_all) # check n masked
 
 # replace normal vectors with masked vectors
 # it works bcs both matries have rownames, just replace by row name present in emb_masked
@@ -213,6 +228,8 @@ sim_all <- tcrossprod(emb_all[baltic_rows, ], emb_all)
 # drop (=-inf) the poem itself & poems by the same author from the similarity
 sim_all[outer(meta$author[baltic_rows], meta$author, "==")] <- -Inf
 ```
+
+### 10 nb-mixed
 
 select 10 nearest neighbors
 
@@ -270,23 +287,43 @@ Show the neighbours
 ```{r}
 show_nb <- function(id) {
   # show text
-  cat("BALTIC POEM:\n",
-      str_sub(poems$text[poems$full_id == id], 1, 400), "\n\n")
+  p <- paste("BALTIC POEM:\n",
+      str_sub(poems$text[poems$full_id == id], 1, 500), "\n\n")
   
   # show a chunk of a neighbour
-  nb_all %>% 
+  tmp <- nb_all %>% 
     filter(full_id == id) %>% 
     left_join(poems %>% select(nb_id = full_id, text), 
               by = "nb_id") %>% 
-    mutate(text = str_sub(str_squish(text), 1, 150)) %>% 
-    select(rank, sim, nb_group, text) %>% 
-    print(width = Inf)
+    mutate(text = str_sub(text, 1, 300)) %>% 
+    select(rank, sim, nb_group, text)
+  
+  n = NULL
+  for (i in 1:nrow(tmp)) {
+    n <- paste(n, "\n\n################\nNeighbour: ", tmp$rank[i],"\n",
+        "Sim: ", tmp$sim[i], "\n Nb_group: ", tmp$nb_group[i],
+        "\n\n", tmp$text[i]
+        )
+  }
+  
+  return(paste(p, n))
+}
+
+# write examles to data/tmp/neigh_test
+for (i in 1:10) {
+  x <- sample(meta$full_id[baltic_rows], 1)
+  fh <- paste0("../data/tmp/neigh_test/", x, ".txt")
+  write_file(show_nb(x), file = fh)
 }
 
 show_nb(sample(meta$full_id[baltic_rows], 1))
+
+x
 ```
 
-Get rid of "mixed" group:
+### neighb by hits
+
+Get rid of "mixed" group: count the number of mentions of other countries, not the group of neighboring poem alltogether
 
 ```{r}
 poem_mentions <- hit_groups %>% 
@@ -315,7 +352,7 @@ neigh_mentions <- nb_all %>%
   # calculate % of all mentions
   mutate(nb_share = n / nrow(nb_all)) %>% 
   # add expected mentions
-  left_join(pool_m %>% rename, by = "nb_group") %>% 
+  left_join(pool_m, by = "nb_group") %>% 
   mutate(ratio = nb_share / pool_share) %>% 
   arrange(desc(ratio))
 
@@ -328,26 +365,370 @@ c(neighbours = mean(nb_all$nb_group == "no_place"),
 write_csv(neigh_mentions, "../data/tmp/neigh_mentions.csv")
 ```
 
-Per period
+## nb per period
+
+Separate to two periods before and after 2022: don't let a poem \>2022 to find neighbours form \<2022. Then calculate the proportion of groups/countries neighbors by period
 
 ```{r}
+# create period in metadata
+meta <- meta %>% 
+  mutate(period = if_else(year >= 2022, "2022-2025", "2013-2021"))
+```
+
+```{r}
+# recaculate neighbours
+get_nb_period <- function(p, k = 10) {
+  # select only one period from meta
+  m <- meta %>% mutate(row = row_number()) %>% filter(period == p)
+  b <- m %>% filter(group == "baltic")
+  
+  # calc similarity of this period's Baltic poems to this period's poems only
+  sim <- tcrossprod(emb_all[b$row, , drop = FALSE], emb_all[m$row, ])
+  
+  # exclude neighbours from the same author
+  sim[outer(b$author, m$author, "==")] <- -Inf
+  
+  # for every baltic poem b
+  map_dfr(seq_len(nrow(b)), function(i) {
+    # reoder by similarity and slice k nearest (10)
+    top <- order(sim[i, ], decreasing = TRUE)[1:k]
+    tibble(full_id = b$full_id[i], 
+           period = p,
+           rank = 1:k,
+           nb_id = m$full_id[top],
+           sim = sim[i, top])
+  })
+}
+
+# run the function for both periods with map_dfr() & stack results
+nb_p <- map_dfr(c("2013-2021", "2022-2025"), get_nb_period)
+```
+
+recalculate expected values as pool
+
+```{r}
+pool_p <- poem_mentions %>% 
+  # attach meta & count n poems in each group by period
+  left_join(meta %>% select(full_id, period), by = "full_id") %>% 
+  count(period, nb_group = group, name = "n_pool") %>% 
+  # attach total number of poems by period
+  left_join(meta %>% count(period, name = "n_total"),
+            by = "period") %>% 
+  mutate(pool_share = n_pool / n_total)
+```
+
+get stats for neighbours by period
+
+```{r}
+neigh_period <- nb_p %>% 
+  inner_join(poem_mentions %>% rename(nb_id = full_id, 
+                                      nb_mention = group),
+             by = "nb_id", relationship = "many-to-many") %>% 
+  count(period, nb_group = nb_mention) %>% 
+  left_join(nb_p %>% count(period, name = "n_nb"), by = "period") %>% 
+  mutate(nb_share = n / n_nb) %>% 
+  left_join(pool_p, by = c("period", "nb_group")) %>% 
+  mutate(ratio = nb_share / pool_share,
+         nb_perc = round(nb_share * 100, 2), # % of neighb mentioning the group
+         pool_perc = round(pool_share * 100, 2)) %>% # % of all poems 
+  select(period, nb_group, n, nb_perc, pool_perc, ratio) %>% 
+  pivot_wider(names_from = period, values_from = c(n, nb_perc, pool_perc, ratio)) %>% 
+  arrange(desc(`ratio_2022-2025`))
+
+neigh_period
+```
+
+```{r}
+write_csv(neigh_period, file = "../data/tmp/neigh_period.csv")
+```
+
+Check the period result with bootstrap: recomputing the ratios with random samples with replacement (some poems can be drawn multiple or 0 times). With this we imitate as if we'd scraped more samples from stihiru
+
+```{r}
+k <- 10
+
+# upd poem_mentions table with no_place group
+poem_mentions_np <- bind_rows(
+  poem_mentions, 
+  meta %>% filter(group == "no_place") %>% select(full_id, group)
+)
+
+# how many neighbours mention each group per poem
+per_poem <- nb_p %>% 
+  # attach to neighbour ids their groups
+  inner_join(poem_mentions_np %>% rename(nb_id = full_id,
+                                      nb_group = group), 
+             by = "nb_id", relationship = "many-to-many") %>% 
+  count(period, full_id, nb_group)
+
+baltic_ids <- nb_p %>% distinct(period, full_id)
+
+# make pool share table with no_place poems
+pool_p <- poem_mentions_np %>% 
+  # add period info and count mentions of groups by period
+  left_join(meta %>% select(full_id, period), by = "full_id") %>% 
+  count(period, nb_group = group, name = "n_pool") %>% 
+  # add totals by period
+  left_join(meta %>% count(period, name = "n_total"), by = "period") %>% 
+  mutate(pool_share = n_pool / n_total) # %
+
+set.seed(75)
+
+boot <- map_dfr(1:5000, function(b) {
+  s <- baltic_ids %>% 
+    group_by(period) %>% 
+    # get a sample with the same number of poems in the groups (ie 99 and 43)
+    # but sample with replacement takes poems random number of times
+    slice_sample(prop = 1, replace = TRUE) %>% 
+    ungroup()
+  
+  s %>% 
+    # attach data on how many times each geo group appears among neighbours
+    inner_join(per_poem, by = c("period", "full_id"),
+               relationship = "many-to-many") %>% 
+    # count n neighbours by group in each period; wt computes a sum of n
+    count(period, nb_group, wt = n) %>% 
+    complete(period, nb_group = unique(per_poem$nb_group),
+             fill = list(n = 0)) %>% 
+    # calculate n total poems in each period
+    left_join(s %>% count(period, name = "n_poems"), by = "period") %>%
+    mutate(nb_share = n / (n_poems * k))
+})
+
+# get resulting stats from 1000 iter
+head(boot, 15)
+
+boot %>% 
+  left_join(pool_p %>% select(period, nb_group, pool_share),
+            by = c("period", "nb_group")) %>% 
+  mutate(ratio = nb_share / pool_share) %>% 
+  group_by(nb_group, period) %>% 
+  summarise(low = quantile(ratio, 0.025),
+            high = quantile(ratio, 0.975), 
+            .groups = "drop") %>% 
+  pivot_wider(names_from = period, values_from = c(low, high))
+```
+
+Share of the Baltic poem's neighbours that doesn't mention a place VS share of all poems mentioning no place — per period (now added to bootstrap as no_place group)
+
+```{r}
+glimpse(nb_p)
+
+nb_noplace <- nb_p %>% 
+  # add metadata on groups for neighbours, rename full_id and group to nb_ in join
+  left_join(meta %>% select(nb_id = full_id, nb_group = group), 
+            by = "nb_id") %>% 
+  group_by(period) %>% 
+  # group == no_place transforms vector to TRUE/FALSE => 1/0 => take mean
+  summarise(neighbours = mean(nb_group == "no_place"))
+
+corpus_noplace <- meta %>% 
+  group_by(period) %>% 
+  summarise(corpus = mean(group == "no_place"))
+
+nb_noplace %>% 
+  left_join(corpus_noplace, by = "period") %>% 
+  mutate(ratio = neighbours/corpus)
+```
+
+## neighbours: city vs country
+
+Add to existing east/west/etc groups distinction between smaller/bigger geographical mention
+
+```{r}
+glimpse(hit_groups)
+
+glimpse(meta)
+
+unique(hit_groups$type)
+hit_groups %>% count(type, sort = T)
+
+hit_groups %>% 
+  filter(type == "water") %>% 
+  select(gram) %>% distinct
+
+small <- c("city", "city_adj", "water", "island")
+
+groups_2 <- hit_groups %>% 
+  select(full_id, type, group) %>% 
+  mutate(group_2 = case_when(
+    type %in% small ~ paste0(group, "_small"),
+    !type %in% small ~ paste0(group, "_big")
+  )) %>% 
+  select(-c(type, group))
+
+head(groups_2)
+
+length(unique(groups_2$group_2))
+```
+
+Attach new groups to current metadata
+
+```{r}
+glimpse(meta)
+
+meta_2 <- meta %>% 
+  left_join(groups_2, by = "full_id") %>% 
+  mutate(group_2 = if_else(is.na(group_2), "no_place", group_2))
+
+glimpse(meta_2)
+```
+
+Calculate expected % of mentions for each group
+
+```{r}
+poem_mentions_2 <- groups_2 %>% 
+  distinct(full_id, group_2) %>% 
+  semi_join(meta_2, by = "full_id")
+
+
+pool_m2 <- poem_mentions_2 %>% 
+  count(group_2, name = "n_pool") %>% 
+  mutate(pool_share = n_pool/ nrow(meta)) %>% 
+  rename(nb_group = group_2)
+
+pool_m2
+```
+
+Find closest neighbours for the new groups
+
+```{r}
+neigh_mentions_2 <- nb_all %>% 
+  inner_join(poem_mentions_2 %>% 
+               rename(nb_id = full_id,
+                      nb_mention = group_2),
+             by = "nb_id", relationship = "many-to-many") %>% 
+  # rewrite groups to per poem mentions
+  count(nb_mention) %>% 
+  rename(nb_group = nb_mention) %>% 
+  # calculate % of all mentions
+  mutate(nb_share = n / nrow(nb_all)) %>% 
+  # add expected mentions
+  left_join(pool_m2, by = "nb_group") %>% 
+  mutate(ratio = nb_share / pool_share) %>% 
+  arrange(desc(ratio))
+
+neigh_mentions_2
+
+# share of neighbours with no place at all, vs. the corpus
+c(neighbours = mean(nb_all$nb_group == "no_place"),
+  corpus     = mean(meta$group == "no_place"))
+```
+
+By period
+
+```{r}
+
+
 neigh_period <- nb_all %>% 
-  inner_join(poem_mentions %>% 
+  inner_join(poem_mentions_2 %>% 
                rename(nb_id = full_id, 
-                      nb_mention = group),
+                      nb_mention = group_2),
              by = "nb_id", 
              relationship = "many-to-many") %>% 
   count(period, nb_group = nb_mention) %>% 
   left_join(nb_all %>% count(period, name = "n_nb"), 
             by = "period") %>% 
   mutate(nb_share = n / n_nb) %>% 
-  left_join(pool_m, by = "nb_group") %>% 
-  mutate(ratio = nb_share / pool_share) %>% 
+  left_join(pool_m2, by = "nb_group") %>% 
+  mutate(ratio = nb_share / pool_share) %>% head
   select(period, nb_group, n, ratio) %>% 
   pivot_wider(names_from = period, values_from = c(n, ratio)) %>% 
   arrange(desc(`ratio_2022-2025`))
 
 neigh_period
+```
 
-write_csv(neigh_period, file = "../data/tmp/neigh_period.csv")
+# tests
+
+## Baltics & Ukrainian mentions in one poem
+
+Baltic poems that mention Ukraine check
+
+```{r}
+baltics_mixed <- hits %>% 
+  mutate(country_en = if_else(iso %in% c("EE", "LV", "LT", "BALT"), 
+                              "Baltics", country_en)) %>% 
+  select(full_id, country_en) %>% 
+  group_by(full_id) %>% 
+  summarise(mentions = paste(country_en, collapse = "; "),
+            .groups = "drop") %>% 
+  filter(str_detect(mentions, "Baltics")) %>% 
+  filter(str_detect(mentions, "Ukraine")) 
+
+baltics_mixed %>% 
+  left_join(meta %>% select(full_id, period), by = "full_id") %>% 
+  count(period)
+```
+
+Remove these poems from the bootstrap
+
+```{r}
+mixed_ids <- baltics_mixed$full_id
+
+k <- 10
+
+# upd poem_mentions table with no_place group
+# poem_mentions_np <- bind_rows(
+#   poem_mentions, 
+#   meta %>% filter(group == "no_place") %>% select(full_id, group)
+# )
+
+# how many neighbours mention each group per poem
+per_poem_ua <- nb_p %>% 
+  # attach to neighbour ids their groups
+  inner_join(poem_mentions_np %>% rename(nb_id = full_id,
+                                         nb_group = group), 
+             by = "nb_id", relationship = "many-to-many") %>% 
+  filter(!full_id %in% mixed_ids) %>% 
+  count(period, full_id, nb_group)
+
+baltic_ids_ua <- nb_p %>% 
+  distinct(period, full_id) %>% 
+  filter(!full_id %in% mixed_ids)
+
+# make pool share table with no_place poems
+pool_p <- poem_mentions_np %>% 
+  # add period info and count mentions of groups by period
+  left_join(meta %>% select(full_id, period), by = "full_id") %>% 
+  count(period, nb_group = group, name = "n_pool") %>% 
+  # add totals by period
+  left_join(meta %>% count(period, name = "n_total"), by = "period") %>% 
+  mutate(pool_share = n_pool / n_total) # %
+
+set.seed(75)
+
+boot <- map_dfr(1:1000, function(b) {
+  s <- baltic_ids_ua %>% 
+    group_by(period) %>% 
+    # get a sample with the same number of poems in the groups (ie 99 and 43)
+    # but sample with replacement takes poems random number of times
+    slice_sample(prop = 1, replace = TRUE) %>% 
+    ungroup()
+  
+  s %>% 
+    # attach data on how many times each geo group appears among neighbours
+    inner_join(per_poem_ua, by = c("period", "full_id"),
+               relationship = "many-to-many") %>% 
+    # count n neighbours by group in each period; wt computes a sum of n
+    count(period, nb_group, wt = n) %>% 
+    complete(period, nb_group = unique(per_poem$nb_group),
+             fill = list(n = 0)) %>% 
+    # calculate n total poems in each period
+    left_join(s %>% count(period, name = "n_poems"), by = "period") %>%
+    mutate(nb_share = n / (n_poems * k))
+})
+
+# get resulting stats from 1000 iter
+head(boot, 15)
+
+boot %>% 
+  left_join(pool_p %>% select(period, nb_group, pool_share),
+            by = c("period", "nb_group")) %>% 
+  mutate(ratio = nb_share / pool_share) %>% 
+  group_by(nb_group, period) %>% 
+  summarise(low = quantile(ratio, 0.025),
+            high = quantile(ratio, 0.975), 
+            .groups = "drop") %>% 
+  pivot_wider(names_from = period, values_from = c(low, high))
 ```
