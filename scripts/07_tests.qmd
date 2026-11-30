@@ -8,7 +8,7 @@ editor: visual
 
 Set of tests to say if results are stable & non-random
 
-## load data
+# load data
 
 ```{r}
 library(tidyverse)
@@ -122,7 +122,130 @@ meta <- tibble(full_id = rownames(emb_all)) %>%
   left_join(poems %>% select(full_id, author, year), by = "full_id") %>% 
   # attach groups
   left_join(poem_groups %>% select(full_id, group), by = "full_id") %>% 
-  mutate(group = replace_na(group, "no_place"))
+  mutate(group = replace_na(group, "no_place")) %>% 
+  mutate(period = if_else(year >= 2022, "2022-2025", "2013-2021"))
+
+# turn authors to numeric ids for speed
+author_id <- as.integer(factor(meta$author))
 
 meta %>% count(group)
+```
+
+Load deleted embeddings for geo poems
+
+```{r}
+load_emb <- function(file) {
+  tab <- open_dataset(file) %>% 
+    filter(full_id %in% geo_ids) %>% collect()
+  m <- as.matrix(tab %>% select(-full_id))
+  rownames(m) <- tab$full_id # attach ids back
+  m
+}
+```
+
+```{r}
+emb_deleted <- load_emb("../data/large/emb_deleted_changed.parquet")
+```
+
+Load masked vectors for the same poems
+
+```{r}
+emb_masked <- load_emb("../data/large/emb_masked_changed.parquet")
+```
+
+```{r}
+# poems that have all 3 vectors (original, masked, deleted), keep ids list
+changed_ids <- Reduce(intersect, list(rownames(emb_all),
+                                    rownames(emb_masked),
+                                    rownames(emb_deleted)))
+
+length(changed_ids)
+
+# write everything in the same order of ids
+orig_rows <- emb_all[changed_ids, ]
+masked_rows <- emb_masked[changed_ids, ]
+deleted_rows <- emb_deleted[changed_ids, ]
+
+rm(emb_masked, emb_deleted)
+gc()
+```
+
+Calculate the similarity for geo poems only (for the three versions
+
+```{r}
+# get vec of true/false
+is_geo <- meta$group != "no_place"
+
+set.seed(75)
+testing <- c(which(is_geo), sample(which(!is_geo), 4000)) # random sampling of 4000
+
+######### fn to test similarity to geo poems in loop ############
+# simple count of mean number of geo poems as neighbours
+geo_share <- function(similarities, k = 10) {
+  # select top 10
+  top <- order(similarities, decreasing = TRUE)[1:k]
+  # calc mean geo out of 10
+  mean(is_geo[top])
+}
+
+# sim fn:
+# take 500 poems from our 4k+ in each run
+geo_clustering <- function(emb, batch = 500) {
+  results <- list()
+  
+  starts <- seq(1, length(testing), by = batch) # 1, 501, 1001...
+  
+  for (i in seq_along(starts)) {
+    message("batch ", i, " of ", length(starts), " ", format(Sys.time(), "%H:%M:%S"))
+    end <- min(starts[i] + batch - 1, length(testing))
+    rows <- testing[starts[i]:end]
+    
+    sim <- tcrossprod(emb[rows, , drop = FALSE], emb)
+    sim[outer(author_id[rows], author_id, "==")] <- -Inf
+    
+    results[[i]] <- tibble(meta_row = rows,
+                           geo_nb = apply(sim, 1, geo_share))
+  }
+  
+  bind_rows(results) %>% 
+    mutate(testing = if_else(is_geo[meta_row], "geo", "no_place"),
+           period = meta$period[meta_row])
+}
+```
+
+Run the similarity calc
+
+```{r}
+res_orig <- geo_clustering(emb_all)
+```
+
+```{r}
+emb_all[changed_ids, ] <- masked_rows
+res_masked <- geo_clustering(emb_all)
+```
+
+```{r}
+emb_all[changed_ids, ] <- deleted_rows
+res_deleted <- geo_clustering(emb_all)
+
+emb_all[changed_ids, ] <- orig_rows        # back to the original version
+```
+
+Summarise results on the similarity across the three vectors
+
+```{r}
+base <- meta %>% 
+  group_by(period) %>% 
+  summarise(base = mean(group != "no_place"))
+
+bind_rows(original = res_orig, 
+          masked = res_masked,
+          deleted = res_deleted, 
+          .id = "variant") %>% 
+  group_by(variant, testing, period) %>% 
+  summarise(geo_nb_share = mean(geo_nb), n = n(), .groups = "drop") %>% 
+  left_join(base, by = "period") %>% 
+  mutate(enrichment = geo_nb_share / base) %>% 
+  select(variant, testing, period, geo_nb_share, enrichment) %>% 
+  pivot_wider(names_from = variant, values_from = c(geo_nb_share, enrichment))
 ```
