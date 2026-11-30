@@ -79,11 +79,13 @@ data %>%
   mutate(perc_missing = n / nrow(data) *100)
 ```
 
+## Plot: NA scrape
+
 Missing data on the timeline
 
 ```{r}
 data %>% 
-  mutate(status = ifelse(is.na(text), "NA", "Existing"),
+  mutate(status = ifelse(is.na(text), "Not available", "Saved to sample"),
          full_month = paste0(year, "_", month),
          full_month = as.Date(paste0(gsub("_", "-",
                                           full_month), 
@@ -95,7 +97,20 @@ data %>%
   ungroup() %>% #head(50) %>% 
   ggplot(aes(x = full_month, y = perc, fill = status)) + 
   geom_col() +
-  scale_fill_manual(values = met.brewer("Derain")[3:4])
+  scale_fill_manual(values = c(met.brewer("Kandinsky")[4],
+                               met.brewer("Isfahan2")[3])) + 
+  scale_x_date(date_breaks = "3 year", date_labels = "%Y") +
+  labs(x = "",
+       y = "%",
+       fill = "Status") + 
+  theme(legend.text = element_text(size = 12),
+        legend.title = element_text(size = 14),
+        axis.text = element_text(size = 12),
+        axis.title = element_text(size = 12))
+
+ggsave("../plots/01_textsNA.png", plot = last_plot(),
+       bg = "white", dpi = 300,
+       width = 9, height = 6)
 ```
 
 ### non-poetry filter

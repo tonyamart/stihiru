@@ -60,11 +60,9 @@ baltic_iso <- c("LV", "EE", "LT", "BALT")
 soviet_rep <- c("BY", "MD", "GE", "AM", "AZ", "KZ", "UZ", "TM", "TJ", "KG")
 
 hit_groups <- hits %>% 
-  # remove non-russian texts
-  anti_join(lang_flag %>% filter(not_russian), by = "full_id") %>% 
-  
-  # NB: translations are alre removed
-  filter(!translation) %>% 
+
+  # NB: translations are also removed
+  # filter(!translation) %>% 
   
   mutate(group = case_when(
     iso %in% baltic_iso ~ "baltic",
