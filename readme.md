@@ -1,1 +1,1 @@
-Working repo for stihiru-lv project
+Working repo for stihi.ru project
