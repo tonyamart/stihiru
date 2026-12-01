@@ -232,6 +232,9 @@ saveRDS(meta %>% select(full_id, topic), "../data/meta_topics_k20.rds")
 
 ```{r}
 meta_t <- readRDS("../data/meta_topics_k20.rds")
+
+meta <- meta %>% 
+  left_join(meta_t, by = "full_id")
 ```
 
 Create topic labels
@@ -338,40 +341,105 @@ period_tab %>%
   print(n = 20, width = Inf)
 ```
 
-### test different k
+### Fisher test
+
+Whether Baltic poems have a different mix of themes before / after 2022 (p \< 0.05 shift is not by chance)
 
 ```{r}
-extra_stop <- c("быть", "этот", "это", "весь", "мочь", "свой", "который",
-                "такой", "сам", "наш", "ваш", "твой", "мой", "очень", 
-                "лишь", "становиться", "давать")
+themes <- tibble(topic = 1:20) %>% 
+  mutate(theme = case_when(
+    topic %in% c(10, 5) ~ "politics_war",
+    topic %in% c(6, 2, 8, 15, 20) ~ "landscape",
+    TRUE ~ "other"
+  ))
 
-tokens_s <- poems %>% 
-  select(full_id, text_lemm) %>% 
-  semi_join(meta, by = "full_id") %>% 
-  unnest_tokens(word, text_lemm) %>% 
-  mutate(word = str_replace_all(word, "ё", "е")) %>% 
-  filter(!word %in% stopwords::stopwords("ru"),
-         !word %in% geo_words,
-         !word %in% extra_stop,
-         str_length(word) > 2)
+place_poems <- meta %>% 
+  filter(group != "no_place") %>% 
+  mutate(set = if_else(group == "baltic", "baltic", "other")) %>% 
+  left_join(themes, by = "topic")
+
+# % of topic groups in each period
+place_poems %>% 
+  filter(set == "baltic") %>% 
+  count(period, theme) %>% 
+  group_by(period) %>% 
+  mutate(share = round(n / sum(n), 2))
+
+# test
+place_poems %>% 
+  filter(set == "baltic") %>% 
+  with(table(period, theme)) %>% 
+  fisher.test()
+```
+
+### test k robustnes
+
+Check topics with different number of k
+
+```{r}
+war_words <- c("война", "враг", "бой", "победа", "власть", "народ", "россия", "страна")
+
+robust_k <- function(k, seed = 75) {
+  set.seed(seed)
+  cl <- kmeans(um5, centers = k, nstart = 3, iter.max = 300, 
+               algorithm = "MacQueen")$cluster
+  
+  war_topics <- label_topics(cl, tokens = tokens) %>% 
+    group_by(topic) %>% 
+    summarise(hits = sum(word %in% war_words)) %>% 
+    filter(hits >= 3) %>% 
+    pull(topic) # pull topics with war/politics
+  
+  meta %>% 
+    mutate(cl = cl) %>% 
+    filter(group != "no_place") %>% 
+    mutate(set = if_else(group == "baltic", "baltic", "other")) %>% 
+    group_by(set, period) %>% 
+    summarise(k = k,
+              seed = seed,
+              n_war_topics = length(war_topics),
+              war_share = mean(cl %in% war_topics),
+              .groups = "drop")
+}
+
+rob <- map_dfr(c(10, 15, 20, 30, 40), robust_k)
+rob %>% 
+  pivot_wider(names_from = c(set, period), 
+              values_from = war_share)
 ```
 
 ```{r}
-compare_k <- function(k) {
-  set.seed(75)
-  km <- kmeans(um5, centers = k, nstart = 3, iter.max = 300, 
-               algorithm = "MacQueen")
-  top <- label_topics(km$cluster)
-  tibble(k = k,
-         mean_npmi = mean(topic_coherence(top)$npmi),
-         diversity = n_distinct(top$word) / nrow(top),
-         within_ss = km$tot.withinss)
-}
+# extra_stop <- c("быть", "этот", "это", "весь", "мочь", "свой", "который",
+#                 "такой", "сам", "наш", "ваш", "твой", "мой", "очень", 
+#                 "лишь", "становиться", "давать")
+# 
+# tokens_s <- poems %>% 
+#   select(full_id, text_lemm) %>% 
+#   semi_join(meta, by = "full_id") %>% 
+#   unnest_tokens(word, text_lemm) %>% 
+#   mutate(word = str_replace_all(word, "ё", "е")) %>% 
+#   filter(!word %in% stopwords::stopwords("ru"),
+#          !word %in% geo_words,
+#          !word %in% extra_stop,
+#          str_length(word) > 2)
+```
 
-k_tab <- map_dfr(c(10, 15, 20, 25, 30, 40, 50, 60), compare_k)
-k_tab
-
-ggplot(k_tab, aes(k, within_ss)) + geom_line() + geom_point()
+```{r}
+# compare_k <- function(k) {
+#   set.seed(75)
+#   km <- kmeans(um5, centers = k, nstart = 3, iter.max = 300, 
+#                algorithm = "MacQueen")
+#   top <- label_topics(km$cluster)
+#   tibble(k = k,
+#          mean_npmi = mean(topic_coherence(top)$npmi),
+#          diversity = n_distinct(top$word) / nrow(top),
+#          within_ss = km$tot.withinss)
+# }
+# 
+# k_tab <- map_dfr(c(10, 15, 20, 25, 30, 40, 50, 60), compare_k)
+# k_tab
+# 
+# ggplot(k_tab, aes(k, within_ss)) + geom_line() + geom_point()
 ```
 
 ### plot
@@ -392,26 +460,110 @@ centres <- plot_df %>%
   left_join(topic_labels, by = "topic") %>% 
   mutate(label = str_extract(top_words, "^[^,]+, [^,]+, [^,]+"))
 
+labels_en <- tribble(
+  ~label,                    ~label_en,
+  "жить, свой, это",         "live, one's own, this",
+  "снег, зима, белый",       "snow, winter, white",
+  "ночь, сон, душа",         "night, dream, soul",
+  "звезда, небо, любовь",    "star, sky, love",
+  "война, россия, наш",      "war, Russia, our",
+  "небо, ветер, море",       "sky, wind, sea",
+  "это, свой, поэт",         "this, one's own, poet",
+  "осень, дождь, ветер",     "autumn, rain, wind",
+  "россия, народ, страна",   "Russia, people, country",
+  "это, мир, свой",          "this, world, one's own",
+  "это, свой, становиться",  "this, one's own, become",
+  "пусть, день, счастие",    "let, day, happiness",
+  "весна, солнце, цветок",   "spring, sun, flower",
+  "кот, это, свой",          "cat, this, one's own",
+  "твой, любовь, любить",    "your, love, to love",
+  "бог, душа, мир",          "God, soul, world",
+  "город, свой, это",        "city, one's own, this"
+)
+
+centres <- centres %>% left_join(labels_en, by = "label")
+# then in geom_text_repel: aes(label = label_en)
+
 ggplot(plot_df, aes(x, y)) +
   # all poems, coloured by topic
   geom_point(aes(colour = factor(topic)), size = 0.15, alpha = 0.25,
              show.legend = FALSE) +
-  
-  # topic labels
-  geom_text_repel(data = centres, aes(label = label),
-                  size = 4, fontface = "bold", max.overlaps = Inf,
-                  bg.color = "white", bg.r = 0.15, segment.size = 0.2) +
-  
   # Baltic poems: black, white edge, shape = period
   geom_point(data = plot_df %>% filter(group == "baltic"),
              aes(shape = period), fill = "black", colour = "white",
+             alpha = 0.65,
              size = 3, stroke = 0.5) +
   
+  # topic labels
+  geom_text_repel(data = centres, aes(label = label_en),
+                  size = 4, fontface = "bold", max.overlaps = Inf,
+                  bg.color = "white", bg.r = 0.15, segment.size = 0.2) +
+  
   scale_shape_manual(values = c("2013-2021" = 21, "2022-2025" = 24),
-                     name = "Baltic poems") +
+                     name = "Baltic poems") + 
+  scale_colour_manual(values = c(met.brewer("Derain"),
+                                 met.brewer("Archambault"),
+                                 met.brewer("Egypt"),
+                                 met.brewer("Hokusai3"),
+                                 met.brewer("Kandinsky"))) +
   guides(shape = guide_legend(override.aes = list(size = 4))) +
   theme_void() +
   theme(legend.position = "bottom",
         legend.text = element_text(size = 12),
         legend.title = element_text(size = 12))
+
+ggsave("../plots/topics_2d.png", plot = last_plot(),
+       dpi = 300, bg = "white",
+       width = 10, height = 8)
+```
+
+### city vs country
+
+Hypothesis what political topics involve country names
+
+```{r}
+hits %>% 
+  filter(iso %in% c("BALT", "EE", "LV", "LT")) %>% 
+  distinct(full_id, type, gram) %>% 
+  count(gram, type, sort = TRUE) %>% 
+  print(n = Inf)
+
+# use type labels to sep countries from cities
+```
+
+```{r}
+poem_lvl <- hits %>% 
+  filter(iso %in% c("BALT", "EE", "LV", "LT")) %>% 
+  distinct(full_id, type, gram) %>% 
+  mutate(lvl = if_else(type %in% c("country", "country_adj", 
+                                   "pejorative"), 
+                       "country", "local"),
+         lvl = if_else(type == "demonym", "demonym", lvl),
+         lvl = if_else(gram == "рижанин", "local", lvl)) %>% 
+  group_by(full_id) %>% 
+  summarise(lvl = case_when(all(lvl == "country") ~ "country_only",
+                              all(lvl == "local") ~ "local_only",
+                            all(lvl == "demonym") ~ "demonym_only",
+                              TRUE ~ "mixed"))
+
+poem_lvl %>% count(lvl)
+```
+
+```{r}
+poem_lvl %>% 
+  left_join(place_poems) %>% 
+  filter(lvl == "demonym_only") %>% 
+  count(period)
+```
+
+```{r}
+baltic_levels <- place_poems %>% 
+  filter(set == "baltic") %>% 
+  inner_join(poem_lvl, by = "full_id")
+
+tab <- with(baltic_levels, table(lvl, theme))
+tab
+
+prop.table(tab, 1) %>% round(2)
+fisher.test(tab)
 ```

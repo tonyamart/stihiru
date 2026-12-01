@@ -231,6 +231,10 @@ res_deleted <- geo_clustering(emb_all)
 emb_all[changed_ids, ] <- orig_rows        # back to the original version
 ```
 
+```{r}
+save(res_orig, res_masked, res_deleted, changed_ids, file = "../data/large/test_masks.rda")
+```
+
 Summarise results on the similarity across the three vectors
 
 ```{r}
